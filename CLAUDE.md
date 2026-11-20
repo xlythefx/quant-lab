@@ -117,6 +117,44 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 
 ## Where QuantLab runs live, and the live rules (checked Oct 27, 2026)
 
+> **Moved to Nexa on Nov 13, 2026 (~11:50 UTC) — read this before the rules below.**
+> The 8 live rules below that post to `pixel-alpha.com/binance_test_webhook` are now
+> **PAUSED** (kept as the undo, not deleted). Each has a running copy named
+> `<same name> - Nexa QuantLab` with the same strategy, params, alias, leverage and
+> account, posting to **`https://api.nexastaging.com/binance_quantlab_webhook`** (Nexa
+> staging's QuantLab feed; only `quantlab_tester` accounts trade it — today Dannel 1,
+> demo). The secret was reused server-side (`secret_source` = the LTC Nexa copy); it is
+> still the Nexa engine's code default — set a real one on 182 and on the 8 rules before
+> anything real depends on it. The old `VWMA Reversion LTCUSDT 1m - Nexa QuantLab Test`
+> rule was deleted. Backups on 191: `/root/quantlab-backups/live_alerts.json.20261113-before-nexa-switch`
+> and `…-before-delete-ltc-1m-test`. Undo = un-pause the 8 Pixel Alpha rules and pause
+> the 8 Nexa copies. Pixel Alpha's QuantLab history (259 closed trades) was copied into
+> Dannel 1; undo list + backups in `/root/quantlab-migration-20261113/` on 182.
+> Pixel Alpha's QuantLab account `aaaaaaaa` is disconnected — do not post to it again.
+>
+> **Nov 20, 2026: the 8 paused Pixel Alpha test-feed rules were DELETED** (the user asked),
+> so the undo above no longer exists in the rules file. Backup of the file just before:
+> `/root/quantlab-backups/live_alerts.json.20261120-before-submaster-qnt-ltc`.
+>
+> **Pixel Alpha SUB-MASTER rules (added Nov 20, 2026, PAUSED).** The user is adding VWMA
+> Reversion rules that post to **`https://pixel-alpha.com/binance_submaster_webhook`**. That is
+> Pixel Alpha's sub-master feed: only the `submaster` user (Dima's second house account)
+> trades it, and it is **REAL MONEY**. Its secret is `BINANCE_ABCD_SUBMASTER_WEBHOOK_SECRET`
+> in Pixel Alpha's engine `.env` on 2.24.139.176, and it differs from the main and test
+> secrets.
+> - The first two rules are `VWMA Reversion QNTUSDT 15m - Pixel Alpha Sub-master` and
+>   `VWMA Reversion LTCUSDT 15m - Pixel Alpha Sub-master`. Both have alias
+>   `VWMA Reversion - QuantLab`, 25x, account `live`, longs only, `trade_24_7` (Pine Asia
+>   `0000-0000`), pyramiding 3, and no ATR stop.
+> - QNT: vwma 34, z 1.2, rsi 26, atr 11×6. LTC: vwma 23, z 1.5, rsi 15, atr 10×6.
+>   RSI < 35 / > 65 on both.
+> - They were created with the placeholder secret `SET-SUBMASTER-SECRET`. Keep them paused
+>   until the real secret is set on each rule (Live Terminal → edit), then arm them.
+> - More coins are queued from the user's list: DEXE, ATOM, ASR, RENDER, SANTOS. Params
+>   come from the user's Pine, one coin at a time.
+> - The running `VWMA Reversion LTCUSDT 15m - Nexa QuantLab` rule has NO `pyramiding`
+>   (so it uses the default 1), while the LTC Pine says 3. The sub-master LTC copy uses 3.
+
 - **Prod only: ubuntu-prod 191.218.162.171 → `lab.nexafamily.com`** (nginx basic auth,
   unit `quantlab.service`, port 6173). It is **NOT on staging 182** — no unit, no folder, no
   vhost there. `vps-deployment/deploy_ubuntu.py` (gitignored, local only) hardcodes
@@ -192,9 +230,11 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
   `… RUNEUSDT 15m`**: RUNNING since Oct 27, 2026 14:16 UTC. Exact copies of the BTC rule
   (same strategy, params, alias, webhook, SANTOS's secret via `secret_source`, 25x, `live`).
   The ANN net is a fixed set of weights with nothing per coin, so no tuning was needed.
-  Pixel Alpha refuses a BUY/SELL with **HTTP 400 `asset_not_configured`** when the coin has
-  no enabled Binance asset row there, so the alert history shows straight away whether a
-  new coin is set up on that side. Pre-change backup:
+  When the coin has no enabled Binance asset row, Pixel Alpha rejects a BUY/SELL as
+  `asset_not_configured` **but still answers HTTP 200**: it ACKs first and checks the coin
+  after. So QuantLab's alert history stays green either way. Whether a coin really trades
+  shows only in Pixel Alpha's Signal Log / `sinegu_crypto.trade_logs` (`feed = 'test'`).
+  Checked Nov 09, 2026: all 51 rejected signals were logged as 200 here. Pre-change backup:
   `/root/quantlab-backups/live_alerts.json.20261027-before-ann-eth-bnb-rune`.
 - **Every webhook carries `sent_at` (deployed Oct 27, 2026):** UTC ISO with ms
   (`"2026-10-26T14:15:02.812Z"`), stamped once in `build_payload` when the signal is
