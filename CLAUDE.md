@@ -161,7 +161,11 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 >   - ATOM: vwma 16, z 0.8, rsi 27, 35/65, longs only, 24/7.
 >   - All of them: pyramiding 3, no ATR stop, 25x, `live`, the default payload (no
 >     `payload_template`; it carries no `price`, which Pixel Alpha does not need).
-> - ASR is still waiting for its Pine.
+> - **ASR added Nov 20, 2026 at 03:48 UTC (RUNNING)**: vwma 81, z 1.0, rsi 7, RSI < 36 / > 68,
+>   longs only, 24/7, pyramiding 3, atr 11×6 (no stop). Its secret came from the QNT
+>   sub-master rule via `secret_source`. Backup: `…/live_alerts.json.20261120-before-submaster-asr`.
+>   That makes **7 sub-master rules**: QNT, LTC, SANTOS, RENDER, DEXE, ATOM, ASR. They all
+>   share one secret, alias `VWMA-Reversion`, and post to `pixel-alpha.com/binance_submaster_webhook`.
 > - The running `VWMA Reversion LTCUSDT 15m - Nexa QuantLab` rule has NO `pyramiding`
 >   (so it uses the default 1), while the LTC Pine says 3. The sub-master LTC copy uses 3.
 
