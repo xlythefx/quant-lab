@@ -166,8 +166,12 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 >   sub-master rule via `secret_source`. Backup: `…/live_alerts.json.20261120-before-submaster-asr`.
 >   That makes **7 sub-master rules**: QNT, LTC, SANTOS, RENDER, DEXE, ATOM, ASR. They all
 >   share one secret, alias `VWMA-Reversion`, and post to `pixel-alpha.com/binance_submaster_webhook`.
-> - The running `VWMA Reversion LTCUSDT 15m - Nexa QuantLab` rule has NO `pyramiding`
->   (so it uses the default 1), while the LTC Pine says 3. The sub-master LTC copy uses 3.
+> - The `VWMA Reversion LTCUSDT 15m - Nexa QuantLab` rule was set to `pyramiding: 3` on Nov 20, 2026
+>   (it had been on the default 1, while the Pine says 3). Backup: `…-before-nexa-ltc-pyramiding`.
+> - Pixel Alpha (checked Nov 20): the secret matches, and the feed is on. **DEXE, ATOM and ASR have
+>   no `assets` row there**, so their signals are rejected until someone adds them.
+>   TradingView "SubMaster-v1" alerts have also fed this feed since Nov 18 (LTC, QNT, RENDER,
+>   SANTOS). Running both means double signals.
 
 - **Prod only: ubuntu-prod 191.218.162.171 → `lab.nexafamily.com`** (nginx basic auth,
   unit `quantlab.service`, port 6173). It is **NOT on staging 182** — no unit, no folder, no
