@@ -148,10 +148,20 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 >   `0000-0000`), pyramiding 3, and no ATR stop.
 > - QNT: vwma 34, z 1.2, rsi 26, atr 11×6. LTC: vwma 23, z 1.5, rsi 15, atr 10×6.
 >   RSI < 35 / > 65 on both.
-> - They were created with the placeholder secret `SET-SUBMASTER-SECRET`. Keep them paused
->   until the real secret is set on each rule (Live Terminal → edit), then arm them.
-> - More coins are queued from the user's list: DEXE, ATOM, ASR, RENDER, SANTOS. Params
->   come from the user's Pine, one coin at a time.
+> - They were created with the placeholder secret `SET-SUBMASTER-SECRET`. The user supplied
+>   the real secret the same day, and it is now set on every sub-master rule. Never write it
+>   into a doc, a commit or ClickUp.
+> - **ARMED Nov 20, 2026 at 03:41 UTC (RUNNING), with 4 more coins added.** The alias is now
+>   **`VWMA-Reversion`** on all of them (the user's name; their TradingView template said
+>   `SubMaster-v1`). Backup: `…/live_alerts.json.20261120-before-submaster-arm-and-4-coins`.
+>   - SANTOS: vwma 46, z 1.0, rsi 14, RSI < 32 / > 65, longs + shorts, 24/7.
+>   - RENDER: vwma 35, z 1.5, rsi 21, 35/65, longs + shorts, NOT 24/7. Sessions are tokyo
+>     01:00–08:30 and london 08:30–12:30; ny off.
+>   - DEXE: vwma 54, z 1.3, rsi 22, RSI < 34 / > 64, **shorts only**, 24/7.
+>   - ATOM: vwma 16, z 0.8, rsi 27, 35/65, longs only, 24/7.
+>   - All of them: pyramiding 3, no ATR stop, 25x, `live`, the default payload (no
+>     `payload_template`; it carries no `price`, which Pixel Alpha does not need).
+> - ASR is still waiting for its Pine.
 > - The running `VWMA Reversion LTCUSDT 15m - Nexa QuantLab` rule has NO `pyramiding`
 >   (so it uses the default 1), while the LTC Pine says 3. The sub-master LTC copy uses 3.
 
