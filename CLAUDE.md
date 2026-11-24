@@ -172,6 +172,25 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 >   no `assets` row there**, so their signals are rejected until someone adds them.
 >   TradingView "SubMaster-v1" alerts have also fed this feed since Nov 18 (LTC, QNT, RENDER,
 >   SANTOS). Running both means double signals.
+>
+> **ANN Strategy V3 → Nexa staging MAIN feed (added Nov 24, 2026, RUNNING since 09:49 UTC).**
+> Four rules, `ANN Strategy V3 {BTC,ETH,BNB,RUNE}USDT 15m - Nexa Main`. Each is `ann_v3` with
+> the defaults (anchor 1D, fade 18 %, volume check 1×, longs + shorts), 25x, account `live`,
+> and alias **`ANN Strategy V3`**. They post to **`https://api.nexastaging.com/binance_webhook`**,
+> the Binance MAIN feed. Its secret is the bot's code constant (`hooks.WEBHOOK_SECRET`), and
+> 182 sets none in `.env`.
+> - **`ann_strategy_v3.py` was copied to 191 BY HAND (just that file; commit `41e7259`), then
+>   QuantLab was restarted.** The box's code is otherwise still the Oct 27 deploy (`2db9079`).
+>   The next `deploy_ubuntu.py code` ships the whole local tree, uncommitted research
+>   included, so check `git status` first.
+> - Snapshot: `/root/quantlab-backups/manual-20261124-094754-before-ann-v3/` and
+>   `…/live_alerts.json.20261124-before-ann-v3`.
+> - **Who trades it** is decided by Nexa's Strategy Routing, not here. Every main-feed account
+>   with no rules takes it. On Nov 24 that was only Dannel3 and Dannel4, both unfunded, so
+>   their signals are logged as skipped. Dima's own account ("Master") and Dannel2 are locked
+>   to other strategies. The user wants Dima's master NOT to trade V3.
+> - A test BUY on BTCUSDT was sent at 09:48:58 UTC, Signal Log id 8328 on 182. It was kept
+>   on purpose.
 
 - **Prod only: ubuntu-prod 191.218.162.171 → `lab.nexafamily.com`** (nginx basic auth,
   unit `quantlab.service`, port 6173). It is **NOT on staging 182** — no unit, no folder, no
