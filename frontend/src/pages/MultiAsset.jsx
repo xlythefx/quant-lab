@@ -392,6 +392,7 @@ export default function MultiAsset() {
     if (!analyticsKey) { e.preventDefault(); return; }
     setLastResult(analyticsKey, {
       strategy_id: strategyId, symbol: selectedRow.symbol, timeframe,
+      broker: selectedRow.broker || undefined,
       risk_config: viewResult.risk_config,
       params: slice.spec?.params || viewParams,
       // Compact benchmark series keeps Analytics' buy-and-hold line alive;

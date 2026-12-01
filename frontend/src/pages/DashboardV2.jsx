@@ -245,7 +245,7 @@ export default function DashboardV2() {
         const psd = portfolio.per_strategy?.[s.id];
         if (!psd) continue;
         entries.push([`${s.id}|${symbol}|${timeframe}`, {
-          strategy_id: s.id, symbol, timeframe,
+          strategy_id: s.id, symbol, timeframe, broker: broker || undefined,
           risk_config: portfolio.risk_config,
           params: psd.spec?.params || s.params,
           // Full candles are fetched on demand via /backtest/chart-data; the

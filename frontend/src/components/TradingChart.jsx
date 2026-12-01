@@ -67,6 +67,10 @@ export default function TradingChart({
   // shared:
   sessions,          // {tokyo:{enabled,start,end}, london:..., ny_am:..., ny_pm:...}
   regimeSegments = null, // { five:[...], adx:[...], default } — regime bands per lens (static mode)
+  // Trades-on-chart view (static mode, all optional — other callers don't pass them):
+  windowBands = null,    // [{start, end, label}] epoch s — walk-forward test windows as alternating bands
+  visibleRange = null,   // {from, to} epoch s — show this span instead of the last ~300 bars
+  minBarSpacing,         // px; lower than the library's 0.5 lets a multi-year 15m run fit on screen
 }) {
   const containerRef = useRef(null);
   const chartRef = useRef(null);
@@ -78,6 +82,8 @@ export default function TradingChart({
   const indicatorSeriesRef = useRef({});
   const bandsLayerRef = useRef(null);     // overlay div for session bands
   const regimeBandsLayerRef = useRef(null); // overlay div for regime (mood) bands
+  const windowBandsLayerRef = useRef(null); // overlay div for walk-forward window bands
+  const windowBandsRef = useRef(null);      // live mirror of the windowBands prop for scroll handlers
   // Live mirrors of session config + visibility. The scroll handlers are
   // subscribed once (in the [isStatic] effect) and would otherwise close over
   // stale prop/state values, blanking the bands on the first scroll.
@@ -250,6 +256,49 @@ export default function TradingChart({
       div.style.pointerEvents = "none";
       layer.appendChild(div);
     }
+  };
+
+  // Walk-forward test windows: alternating soft bands, a divider at each start and a
+  // small label ("W3 · 4 trades") in the top-left corner. Same div idiom as above.
+  const _renderWindowBands = () => {
+    const layer = windowBandsLayerRef.current;
+    const chart = chartRef.current;
+    if (!layer || !chart) return;
+    layer.innerHTML = "";
+    const bands = windowBandsRef.current;
+    if (!bands || !bands.length) return;
+
+    const ts = chart.timeScale();
+    const tr = ts.getVisibleRange();
+    if (!tr) return;
+    const fromSec = Math.floor(tr.from);
+    const toSec   = Math.ceil(tr.to);
+
+    bands.forEach((b, i) => {
+      if (b.end < fromSec || b.start > toSec) return;
+      const xs = ts.timeToCoordinate(Math.max(b.start, fromSec));
+      const xe = ts.timeToCoordinate(Math.min(b.end, toSec));
+      if (xs == null || xe == null) return;
+      const left = Math.min(xs, xe);
+      const width = Math.max(1, Math.abs(xe - xs));
+      const div = document.createElement("div");
+      div.style.position = "absolute";
+      div.style.top = "0";
+      div.style.bottom = "0";
+      div.style.left = `${left}px`;
+      div.style.width = `${width}px`;
+      div.style.background = i % 2 ? "rgba(148,163,184,0.05)" : "rgba(59,130,246,0.07)";
+      if (b.start >= fromSec) div.style.borderLeft = "1px dashed rgba(148,163,184,0.35)";
+      div.style.pointerEvents = "none";
+      if (b.label && width > 40) {
+        const lab = document.createElement("div");
+        lab.textContent = b.label;
+        lab.style.cssText = "position:absolute;top:4px;left:4px;font-size:10px;color:#9ca3af;"
+          + "white-space:nowrap;overflow:hidden;max-width:calc(100% - 8px)";
+        div.appendChild(lab);
+      }
+      layer.appendChild(div);
+    });
   };
 
   // Volume profile (VRVP): a horizontal volume-by-price histogram over the bars
@@ -534,9 +583,12 @@ export default function TradingChart({
       userScrolledBackRef.current = lr.to < lastSeriesIndexRef.current - 3;
       _renderSessionBands();
       _renderRegimeBands();
+      _renderWindowBands();
       _renderVolProfile();
     };
-    const handleVisibleTimeRange = () => { _renderSessionBands(); _renderRegimeBands(); _renderVolProfile(); };
+    const handleVisibleTimeRange = () => {
+      _renderSessionBands(); _renderRegimeBands(); _renderWindowBands(); _renderVolProfile();
+    };
     ts.subscribeVisibleLogicalRangeChange(handleVisibleRange);
     ts.subscribeVisibleTimeRangeChange(handleVisibleTimeRange);
 
@@ -645,8 +697,26 @@ export default function TradingChart({
     }
     _renderSessionBands();
     _renderRegimeBands();
+    _renderWindowBands();
     _renderVolProfile();
   }, [isStatic, staticData, sessions]);
+
+  // Trades-on-chart extras. Declared AFTER the static-data effect so a requested
+  // visibleRange wins over its default "last ~300 bars" view on the same render.
+  useEffect(() => {
+    if (minBarSpacing == null || !chartRef.current) return;
+    chartRef.current.applyOptions({ timeScale: { minBarSpacing } });
+  }, [minBarSpacing, chartTick]);
+
+  useEffect(() => {
+    windowBandsRef.current = windowBands;
+    _renderWindowBands();
+  }, [windowBands, chartTick]);
+
+  useEffect(() => {
+    if (!isStatic || !visibleRange || !chartRef.current || !staticData?.candles?.length) return;
+    try { chartRef.current.timeScale().setVisibleRange({ from: visibleRange.from, to: visibleRange.to }); } catch {}
+  }, [isStatic, staticData, visibleRange]);
 
   // ============================================================
   // STREAMING mode (Replay + Live)
@@ -864,6 +934,8 @@ export default function TradingChart({
       <div ref={containerRef} className="absolute inset-0" />
       {/* Volume profile — horizontal volume-by-price histogram, drawn behind the bands. */}
       <div ref={volProfileLayerRef} className="absolute inset-0 pointer-events-none z-[3]" />
+      {/* Walk-forward window bands — behind the regime and session tints. */}
+      <div ref={windowBandsLayerRef} className="absolute inset-0 pointer-events-none z-[2]" />
       {/* Regime (mood) bands — one z-index below sessions so a tinted session still reads. */}
       <div ref={regimeBandsLayerRef} className="absolute inset-0 pointer-events-none z-[4]" />
       {/* Session bands overlay — rendered imperatively, positioned by chart timeScale. */}

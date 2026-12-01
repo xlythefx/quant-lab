@@ -23,6 +23,8 @@ import { setLast as setLastResult } from "../services/lastResultStore.js";
 import { usePersistentState } from "../services/usePersistentState.js";
 import { fmtUsd, fmtNum, fmtPct, fmtInt, fmtDateLong } from "../services/format.js";
 import { TabBar } from "../components/analytics/primitives.jsx";
+import TradesOnChart from "../components/analytics/TradesOnChart.jsx";
+import HoldTimeSplit from "../components/analytics/HoldTimeSplit.jsx";
 import {
   Field, NumInput, BudgetHint,
   ProgressPanel, RobustnessProgress, RobustnessResults,
@@ -48,6 +50,7 @@ const TABS = [
   { id: "overview",   label: "Overview" },
   { id: "verdict",    label: "Verdict" },
   { id: "folds",      label: "Folds" },
+  { id: "chart",      label: "Trades on chart" },
   { id: "parameters", label: "Parameters" },
   { id: "optuna",     label: "Optuna" },
   { id: "robustness", label: "Robustness" },
@@ -634,6 +637,16 @@ export default function WalkForward() {
           {tab === "overview"   && result && <OverviewTab   result={result} onOpenVerdict={() => onTab("verdict")} />}
           {tab === "verdict"    && result && <WFVerdictPanel result={result} strategies={strategies} />}
           {tab === "folds"      && result && <FoldsTab      result={result} onCheckMonteCarlo={onCheckMonteCarlo} />}
+          {tab === "chart"      && result && (
+            <TradesOnChart
+              strategyId={result.strategy_id}
+              symbol={result.symbol}
+              timeframe={result.timeframe}
+              params={result.params}
+              trades={result.trades}
+              windows={result.windows}
+            />
+          )}
           {tab === "parameters" && result && <ParametersTab result={result} />}
           {tab === "optuna"     && result && <OptunaTab     result={result} />}
           {tab === "robustness" && result && <RobustnessTab result={result} />}
@@ -1161,6 +1174,10 @@ function OverviewTab({ result, onOpenVerdict }) {
           </div>
         </div>
       )}
+
+      {/* ── Hold time: winners vs losers (out-of-sample positions) ──────── */}
+      <HoldTimeSplit trades={result.trades} title="Hold time: winners vs losers (out-of-sample)"
+                     note="Only out-of-sample trades: each window's test period, with the settings it picked." />
 
       {/* ── When it works: hour-of-day + month ────────────────────────────
           Replaces the old Session Breakdown, which needed a hand-maintained

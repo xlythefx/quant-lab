@@ -116,6 +116,11 @@ class NexaStrategy(Strategy):
         ParamSpec("vol_mult",       ParamType.FLOAT, 1.2, min=0.5, max=5.0, step=0.05, group="Volume",
                   description="Bar volume must exceed avg x this multiplier."),
 
+        ParamSpec("skip_weekends", ParamType.BOOL, False, group="Schedule",
+                  description="On = no NEW trades when the order would go in on a Saturday or Sunday "
+                              "(UTC). An open trade can still close on its normal signal. Added Nov 2026: "
+                              "on PAXG 15m, a third of entries began on weekends and lost ~3x more."),
+
         ParamSpec("sides", ParamType.SIDES, {"long": True, "short": False}, group="Direction",
                   description="Source script ships long-only (Enable Short = false)."),
 
@@ -144,8 +149,9 @@ class NexaStrategy(Strategy):
             "- Closes the trade when: all five checks agree on the opposite direction, even with "
             "shorts switched off.\n"
             "- Stop loss: none.\n\n"
-            "Good to know: exits can come late because the opposite signal must fully line up. No "
-            "time-of-day rules. Sized at 20% of equity by default."
+            "Good to know: exits can come late because the opposite signal must fully line up. "
+            "'No new trades on weekends' (off by default) blocks Saturday/Sunday UTC entries; exits "
+            "still run. Sized at 20% of equity by default."
         ),
     )
 
@@ -204,14 +210,26 @@ class NexaStrategy(Strategy):
         raw_short = raw_short.fillna(False).astype(bool)
         return raw_long, raw_short, vwma, span_a, span_b
 
+    def _entry_allowed(self, df: pd.DataFrame) -> pd.Series:
+        """False where skip_weekends blocks a NEW entry. A signal is acted on at
+        its bar's close, which is the next bar's open time, so that moment is
+        what must not fall on a Saturday/Sunday (UTC)."""
+        if not bool(self.p.get("skip_weekends", False)) or "time" not in df.columns:
+            return pd.Series(True, index=df.index)
+        t = df["time"].astype("int64")
+        step = int(np.median(np.diff(t.to_numpy()))) if len(t) > 1 else 0
+        dow = pd.to_datetime(t + step, unit="s").dt.dayofweek
+        return pd.Series((dow < 5).to_numpy(), index=df.index)
+
     # ---- vectorized (backtest) ----------------------------------------
     def vectorized(self, df: pd.DataFrame) -> pd.DataFrame:
         out = df.copy()
         raw_long, raw_short, vwma, span_a, span_b = self._conditions(out)
 
         sides = self.p["sides"]
-        cond_long = raw_long if sides.get("long") else pd.Series(False, index=out.index)
-        cond_short = raw_short if sides.get("short") else pd.Series(False, index=out.index)
+        ok = self._entry_allowed(out)     # exits (raw_long / raw_short) stay ungated
+        cond_long = (raw_long & ok) if sides.get("long") else pd.Series(False, index=out.index)
+        cond_short = (raw_short & ok) if sides.get("short") else pd.Series(False, index=out.index)
 
         n = len(out)
         entry_long = np.zeros(n, dtype=bool)
@@ -308,6 +326,8 @@ class NexaStrategy(Strategy):
             state["pos"] = 0
             return Signal(side="short", kind="exit", price=c, time=ts, reason="opposite_signal")
         if pos == 0:
+            if not bool(self._entry_allowed(df).iloc[-1]):
+                return None
             if sides.get("long") and rl:
                 state["pos"] = 1
                 return Signal(side="long", kind="entry", price=c, time=ts, reason="confluence_long")

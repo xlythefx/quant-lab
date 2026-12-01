@@ -1,12 +1,14 @@
 ﻿import { useEffect, useMemo, useRef, useState } from "react";
 import Navbar from "../components/Navbar.jsx";
 import { useLastResult } from "../services/lastResultStore.js";
-import { fmtUsd, fmtNum, fmtPct, fmtInt, fmtTime } from "../services/format.js";
+import { fmtUsd, fmtNum, fmtPct, fmtInt, fmtTime, fmtDateLong } from "../services/format.js";
 import { downloadTradesCsv } from "../services/exportTrades.js";
 import { exportAnalyticsPdf } from "../services/exportAnalyticsPdf.js";
 import { aiAnalyzeBacktestSection } from "../services/api.js";
 import { KpiCard, KV, Section, InsightCard, TabBar } from "../components/analytics/primitives.jsx";
 import CorrelationMatrix from "../components/analytics/CorrelationMatrix.jsx";
+import TradesOnChart from "../components/analytics/TradesOnChart.jsx";
+import HoldTimeSplit from "../components/analytics/HoldTimeSplit.jsx";
 
 const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
@@ -21,6 +23,7 @@ const TABS = [
   { id: "sessions",     label: "Sessions" },
   { id: "heatmap",      label: "Heatmap" },
   { id: "weekdays",     label: "Weekdays" },
+  { id: "hours",        label: "Hours" },
   { id: "monthly",      label: "Monthly" },
   { id: "drawdown",     label: "Drawdown" },
   { id: "gaussian",     label: "Gaussian Fit" },
@@ -28,6 +31,7 @@ const TABS = [
   { id: "tradequality", label: "Trade Quality" },
   { id: "advanced",     label: "Risk & Robustness" },
   { id: "trades",       label: "Trades" },
+  { id: "chart",        label: "Trades on chart" },
   { id: "ai",           label: "AI Analysis" },
 ];
 
@@ -100,6 +104,7 @@ export default function Analytics() {
         strategy_id: onlySid,
         symbol: psd.spec?.symbol || firstSpec.symbol,
         timeframe: psd.spec?.timeframe || firstSpec.timeframe,
+        broker: psd.spec?.broker || firstSpec.broker,
         risk_config: rawResult.risk_config,
         params: psd.spec?.params || {},
         // Full candles when a caller supplied them; otherwise the compact
@@ -270,6 +275,7 @@ export default function Analytics() {
             {tab === "sessions"     && <SessionsTab     result={result} />}
             {tab === "heatmap"      && <HeatmapTab      result={result} />}
             {tab === "weekdays"     && <WeekdaysTab     result={result} trades={filteredTrades} />}
+            {tab === "hours"        && <HoursTab        trades={filteredTrades} />}
             {tab === "monthly"      && <MonthlyTab      result={result} />}
             {tab === "drawdown"     && <DrawdownTab     result={result} />}
             {tab === "gaussian"     && <GaussianTab     result={result} />}
@@ -280,6 +286,25 @@ export default function Analytics() {
               <TradesTab
                 result={isSubset ? { ...result, trades: filteredTrades } : result}
               />
+            )}
+            {tab === "chart"        && (
+              result.strategy_id === "Portfolio" ? (
+                <div className="rounded-xl border border-line bg-bg-panel/60 p-10 text-center text-muted text-sm">
+                  The chart needs one market — tick a single strategy above to see its trades.
+                </div>
+              ) : (
+                <TradesOnChart
+                  strategyId={result.strategy_id}
+                  symbol={result.symbol}
+                  timeframe={result.timeframe}
+                  broker={result.broker}
+                  params={result.params}
+                  trades={isSubset ? filteredTrades : result.trades}
+                  windows={result.windows}
+                  startTime={result.equity?.[0]?.time}
+                  endTime={result.equity?.[result.equity.length - 1]?.time}
+                />
+              )
             )}
             {tab === "skipped"      && (
               <SkippedSignalsTab
@@ -1156,7 +1181,9 @@ function WeekdaysTab({ result, trades }) {
   const worst = traded.length ? traded.reduce((b, r) => (r.mean < b.mean ? r : b)) : null;
   const solid = rows.filter((r) => r.n >= 30 && r.tStat != null && Math.abs(r.tStat) >= 2);
   const maxAbs = Math.max(1e-9, ...traded.map((r) => Math.abs(r.mean)));
-  const weekendsOff = result.params?.skip_weekends === true;
+  // Either the single "Skip weekends" switch, or per-weekday switches with Sat + Sun off.
+  const weekendsOff = result.params?.skip_weekends === true ||
+    (result.params?.trade_sat === false && result.params?.trade_sun === false);
 
   if (!traded.length) {
     return <div className="rounded-xl border border-line bg-bg-panel/60 p-10 text-center text-muted">no trades</div>;
@@ -1177,7 +1204,8 @@ function WeekdaysTab({ result, trades }) {
       {weekendsOff && (
         <div className="rounded-md border border-accent-blue/30 bg-accent-blue/5 px-4 py-2 text-[11px] text-muted">
           Weekends are switched off in this run's settings, so Sat and Sun are empty.
-          Turn <span className="text-text">Skip weekends</span> off and rerun to compare them.
+          Turn <span className="text-text">Skip weekends</span> off (or the Saturday / Sunday
+          switches on) and rerun to compare them.
         </div>
       )}
 
@@ -1253,6 +1281,242 @@ function WeekdaysTab({ result, trades }) {
         <div>· With 7 days, one is always "best" — luck alone picks a winner. Rank on <span className="text-text">Avg % per trade</span>, not dollars.</div>
         <div>· Trust a day only if it has 30+ trades, a t-stat beyond ±2, <span className="text-text">and</span> is green in most years. Even then, about 1 in 4 runs shows a "Likely" day by chance.</div>
         <div>· If you switch days off because of this page, re-test on data you didn't pick them from — another coin, walk-forward, or the holdout. Re-running the same backtest with the bad days removed will always look better, and proves nothing.</div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// HOURS — per-hour performance + a "does it hold up later?" overfit check
+// ---------------------------------------------------------------------------
+
+function _stats(rets) {
+  const n = rets.length;
+  if (!n) return { n, mean: null, sd: null, tStat: null };
+  const mean = rets.reduce((a, b) => a + b, 0) / n;
+  const sd = n >= 2 ? Math.sqrt(rets.reduce((a, r) => a + (r - mean) ** 2, 0) / (n - 1)) : null;
+  return { n, mean, sd, tStat: sd > 0 ? mean / (sd / Math.sqrt(n)) : null };
+}
+
+function _ranks(xs) {
+  const order = xs.map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]);
+  const r = Array(xs.length);
+  order.forEach(([, i], k) => { r[i] = k; });
+  return r;
+}
+
+function _corr(a, b) {
+  const n = a.length;
+  if (n < 3) return null;
+  const ma = a.reduce((s, x) => s + x, 0) / n, mb = b.reduce((s, x) => s + x, 0) / n;
+  let num = 0, da = 0, db = 0;
+  for (let i = 0; i < n; i++) { num += (a[i] - ma) * (b[i] - mb); da += (a[i] - ma) ** 2; db += (b[i] - mb) ** 2; }
+  return da > 0 && db > 0 ? num / Math.sqrt(da * db) : null;
+}
+
+const _hh = (h) => `${String(h).padStart(2, "0")}:00`;
+
+function HoursTab({ trades }) {
+  const [size, setSize] = useState(1);   // hours per bucket
+  const nb = 24 / size;
+
+  const data = useMemo(() => {
+    const ts = (trades || []).filter((t) => t.entry_time != null);
+    if (!ts.length) return null;
+    // Split in time: the first half of the trades vs the second half.
+    const sortedT = ts.map((t) => t.entry_time).sort((a, b) => a - b);
+    const mid = sortedT[Math.floor(sortedT.length / 2)];
+    const b = Array.from({ length: nb }, (_, i) => ({ i, all: [], first: [], second: [], usd: 0, years: {} }));
+    for (const t of ts) {
+      const dt = new Date(t.entry_time * 1000);
+      const k = b[Math.floor(dt.getUTCHours() / size)];
+      const r = _netPct(t);
+      k.all.push(r);
+      (t.entry_time < mid ? k.first : k.second).push(r);
+      k.usd += t.pnl_dollars ?? 0;
+      const yr = dt.getUTCFullYear();
+      k.years[yr] = (k.years[yr] ?? 0) + r;
+    }
+    const rows = b.map((k) => {
+      const s = _stats(k.all);
+      const gp = k.all.filter((r) => r > 0).reduce((a, x) => a + x, 0);
+      const gl = -k.all.filter((r) => r < 0).reduce((a, x) => a + x, 0);
+      const yv = Object.values(k.years);
+      return {
+        label: size === 1 ? _hh(k.i) : `${_hh(k.i * size)}–${_hh((k.i + 1) * size)}`,
+        ...s,
+        winRate: s.n ? (k.all.filter((r) => r > 0).length / s.n) * 100 : null,
+        pf: gl > 0 ? gp / gl : null,
+        usd: k.usd,
+        m1: _stats(k.first).mean, n1: k.first.length,
+        m2: _stats(k.second).mean, n2: k.second.length,
+        second: k.second,
+        greenYears: yv.filter((v) => v > 0).length, totalYears: yv.length,
+        verdict: _dayVerdict(s.n, s.tStat),
+      };
+    });
+
+    // Overfit check: choose the best quarter of buckets using ONLY the first half,
+    // then see how those same buckets did in the second half vs the rest.
+    const eligible = rows.filter((r) => r.n1 >= 10 && r.n2 >= 10);
+    const topN = Math.max(1, Math.round(nb / 4));
+    let check = null;
+    if (eligible.length >= topN + 2) {
+      const picked = [...eligible].sort((x, y) => y.m1 - x.m1).slice(0, topN);
+      const pickedSet = new Set(picked.map((r) => r.label));
+      const later = picked.flatMap((r) => r.second);
+      const rest = rows.filter((r) => !pickedSet.has(r.label)).flatMap((r) => r.second);
+      const a = _stats(later), c = _stats(rest);
+      const se = Math.sqrt((a.sd ** 2) / Math.max(1, a.n) + (c.sd ** 2) / Math.max(1, c.n));
+      const tDiff = se > 0 ? (a.mean - c.mean) / se : null;
+      const rho = _corr(_ranks(eligible.map((r) => r.m1)), _ranks(eligible.map((r) => r.m2)));
+      let verdict;
+      if (a.n < 30 || c.n < 30 || tDiff == null) verdict = { label: "Too few trades to judge", cls: "text-muted", tone: "neutral" };
+      else if (a.mean > c.mean && tDiff >= 2) verdict = { label: "Holds up — looks real", cls: "text-profit", tone: "profit" };
+      else if (a.mean > c.mean) verdict = { label: "Weak — could still be luck", cls: "text-text", tone: "neutral" };
+      else verdict = { label: "Fades — the best hours were luck", cls: "text-loss", tone: "loss" };
+      check = { picked, laterMean: a.mean, laterN: a.n, restMean: c.mean, restN: c.n, tDiff, rho, verdict,
+                split: mid, nElig: eligible.length };
+    }
+    return { rows, check };
+  }, [trades, size, nb]);
+
+  if (!data) {
+    return <div className="rounded-xl border border-line bg-bg-panel/60 p-10 text-center text-muted">no trades</div>;
+  }
+  const { rows, check } = data;
+  const traded = rows.filter((r) => r.n > 0);
+  const best = traded.reduce((x, r) => (r.mean > x.mean ? r : x));
+  const worst = traded.reduce((x, r) => (r.mean < x.mean ? r : x));
+  const solid = rows.filter((r) => r.n >= 30 && r.tStat != null && Math.abs(r.tStat) >= 2);
+  const luck = (nb * 0.05).toFixed(1).replace(/\.0$/, "");
+  const maxAbs = Math.max(1e-9, ...traded.map((r) => Math.abs(r.mean)));
+  const pctCls = (v) => (v == null ? "text-muted" : v >= 0 ? "text-profit" : "text-loss");
+
+  return (
+    <div className="space-y-3">
+      <div className="flex items-center gap-2 text-[11px] text-muted">
+        <span>Group by</span>
+        {[1, 2, 4].map((s) => (
+          <button key={s} onClick={() => setSize(s)}
+                  className={`px-2 py-0.5 rounded border ${size === s ? "border-accent-blue text-text" : "border-line"}`}>
+            {s} {s === 1 ? "hour" : "hours"}
+          </button>
+        ))}
+        <span className="ml-2">· UTC hour the trade opened</span>
+      </div>
+
+      <InsightCard rows={[
+        [`Best ${size === 1 ? "hour" : "block"}`, best.label, `${fmtPct(best.mean)} per trade · ${fmtInt(best.n)} trades`,
+         best.mean >= 0 ? "profit" : "loss"],
+        [`Worst ${size === 1 ? "hour" : "block"}`, worst.label, `${fmtPct(worst.mean)} per trade · ${fmtInt(worst.n)} trades`,
+         worst.mean >= 0 ? "profit" : "loss"],
+        [`Look real on their own`, `${solid.length} of ${traded.length}`,
+         `luck alone gives about ${luck}`, "neutral"],
+        [`Holds up later?`, check ? check.verdict.label : "Too few trades to judge",
+         check ? `best ${check.picked.length} from the 1st half: ${fmtPct(check.laterMean)} later vs ${fmtPct(check.restMean)} for the rest`
+               : "needs 10+ trades per group in each half",
+         check ? check.verdict.tone : "neutral"],
+      ]} />
+
+      {check && (
+        <div className="rounded-xl border border-line bg-bg-panel/60 p-4 text-xs space-y-1">
+          <div className="text-[10px] uppercase tracking-wider text-muted mb-1">Overfit check — pick on the past, grade on the future</div>
+          <div className="text-muted">
+            Trades are split in time at <span className="text-text">{fmtDateLong(check.split)}</span>.
+            Using only the <span className="text-text">first half</span>, the best {check.picked.length} were:{" "}
+            <span className="text-text">{check.picked.map((r) => r.label).join(", ")}</span>.
+          </div>
+          <div className="text-muted">
+            In the <span className="text-text">second half</span> those made{" "}
+            <span className={pctCls(check.laterMean)}>{fmtPct(check.laterMean)}</span> per trade
+            ({fmtInt(check.laterN)} trades) vs{" "}
+            <span className={pctCls(check.restMean)}>{fmtPct(check.restMean)}</span> for all other times
+            ({fmtInt(check.restN)} trades). Gap in noise widths (t):{" "}
+            <span className="text-text">{check.tDiff == null ? "—" : fmtNum(check.tDiff)}</span>.
+          </div>
+          <div className="text-muted">
+            Same order in both halves? Rank agreement{" "}
+            <span className="text-text">{check.rho == null ? "—" : fmtNum(check.rho)}</span>{" "}
+            (1.00 = identical order, 0.00 = no link, below 0 = reversed) across {fmtInt(check.nElig)} groups.
+          </div>
+          <div className={`pt-1 ${check.verdict.cls}`}>Verdict: {check.verdict.label}</div>
+        </div>
+      )}
+
+      <div className="rounded-xl border border-line bg-bg-panel/60 overflow-x-auto">
+        <div className="px-4 py-2 text-[10px] uppercase tracking-wider text-muted border-b border-line">
+          Performance by {size === 1 ? "hour" : `${size}-hour block`} (UTC)
+        </div>
+        <table className="w-full text-xs font-mono">
+          <thead>
+            <tr className="text-muted text-[10px] border-b border-line">
+              <th className="px-4 py-2 text-left font-normal">Opened</th>
+              <th className="px-4 py-2 text-right font-normal">Trades</th>
+              <th className="px-4 py-2 text-right font-normal">Win rate</th>
+              <th className="px-4 py-2 text-left font-normal w-1/5"
+                  title="Average % gained or lost per trade, after slippage and fees.">Avg % per trade</th>
+              <th className="px-4 py-2 text-right font-normal"
+                  title="Average % per trade in the first half of the period">1st half</th>
+              <th className="px-4 py-2 text-right font-normal"
+                  title="Average % per trade in the second half of the period">2nd half</th>
+              <th className="px-4 py-2 text-right font-normal"
+                  title="Sum of winning % ÷ sum of losing %. Above 1.00 = makes money.">Profit factor</th>
+              <th className="px-4 py-2 text-right font-normal"
+                  title="Calendar years where this time was net positive, out of the years it traded.">Years green</th>
+              <th className="px-4 py-2 text-right font-normal"
+                  title="How far the average trade is from zero, in 'noise widths'. Within ±2, luck can explain it.">t-stat</th>
+              <th className="px-4 py-2 text-right font-normal">Verdict</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => {
+              const pos = (r.mean ?? 0) >= 0;
+              const w = r.n ? (Math.abs(r.mean) / maxAbs) * 50 : 0;
+              const flipped = r.m1 != null && r.m2 != null && r.n1 >= 10 && r.n2 >= 10 && (r.m1 >= 0) !== (r.m2 >= 0);
+              return (
+                <tr key={r.label} className="border-b border-line/50 hover:bg-bg-elev/30">
+                  <td className="px-4 py-1.5 text-text">{r.label}</td>
+                  <td className="px-4 py-1.5 text-right">{fmtInt(r.n)}</td>
+                  <td className="px-4 py-1.5 text-right">{r.n ? fmtPct(r.winRate, false) : "—"}</td>
+                  <td className="px-4 py-1.5">
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1 h-4 bg-bg-elev/40 rounded relative min-w-[80px]">
+                        <div className="absolute top-0 bottom-0 left-1/2 w-px bg-line" />
+                        {r.n > 0 && (
+                          <div className={`absolute top-0 bottom-0 left-1/2 ${pos ? "bg-profit/40" : "bg-loss/40"}`}
+                               style={{ width: `${w}%`, transform: pos ? "" : "translateX(-100%)" }} />
+                        )}
+                      </div>
+                      <span className={`w-16 text-right ${r.n ? pctCls(r.mean) : "text-muted"}`}>
+                        {r.n ? fmtPct(r.mean) : "—"}
+                      </span>
+                    </div>
+                  </td>
+                  <td className={`px-4 py-1.5 text-right ${pctCls(r.m1)}`}>{r.m1 == null ? "—" : fmtPct(r.m1)}</td>
+                  <td className={`px-4 py-1.5 text-right ${pctCls(r.m2)}`}
+                      title={flipped ? "Flipped sign between halves — a sign of luck" : ""}>
+                    {r.m2 == null ? "—" : fmtPct(r.m2)}{flipped ? " ↺" : ""}
+                  </td>
+                  <td className={`px-4 py-1.5 text-right ${r.pf == null ? "text-muted" : r.pf >= 1 ? "text-profit" : "text-loss"}`}>
+                    {r.pf == null ? "—" : fmtNum(r.pf)}
+                  </td>
+                  <td className="px-4 py-1.5 text-right">{r.n ? `${r.greenYears} / ${r.totalYears}` : "—"}</td>
+                  <td className="px-4 py-1.5 text-right">{r.tStat == null ? "—" : fmtNum(r.tStat)}</td>
+                  <td className={`px-4 py-1.5 text-right ${r.verdict.cls}`}>{r.verdict.label}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="rounded-xl border border-line bg-bg-panel/40 p-4 text-xs text-muted space-y-1">
+        <div className="text-[10px] uppercase tracking-wider mb-1">How to read this</div>
+        <div>· With {nb} groups, one is always "best" and about {luck} will look "Likely" by pure luck. A good-looking hour on its own proves nothing.</div>
+        <div>· The <span className="text-text">overfit check</span> is the honest test: it picks the best times using only the first half of the history, then grades them on the second half they never saw. "Fades" means a time filter built from this page would have been curve-fitting.</div>
+        <div>· ↺ marks a time that made money in one half and lost in the other — a classic sign of luck.</div>
+        <div>· Even if it "holds up", confirm a time filter on another coin, a walk-forward, or the holdout before you trade it.</div>
       </div>
     </div>
   );
@@ -2018,6 +2282,9 @@ function TradeQualityTab({ result }) {
               />
             </div>
           )}
+          <div className="mt-3">
+            <HoldTimeSplit trades={result?.trades} />
+          </div>
         </Section>
       )}
 

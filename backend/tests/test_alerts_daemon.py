@@ -56,6 +56,9 @@ _TEST_PARAMS = {
         "or_session": {"open": {"enabled": True, "start": "13:00", "end": "14:00"}},
         "entry_session": {"entry": {"enabled": True, "start": "14:00", "end": "20:00"}},
     },
+    # Hourly bars never start at 09:30, so give it an on-the-hour range (UTC clock).
+    "orb_tv_person1_v1": {"timezone": "Etc/UTC", "open_hour": 13, "open_minute": 0,
+                          "range_minutes": 60, "flat_hour": 20, "entry_mode": "cross"},
 }
 # rsi2 only buys pullbacks in an uptrend, so its series needs an upward drift.
 _TEST_SERIES = {"rsi2_reversion": {"drift": 0.002}}

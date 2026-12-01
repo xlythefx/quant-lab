@@ -12,7 +12,7 @@ Self-contained: VWMA, RSI, session math all inline.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Union
 
 import numpy as np
 import pandas as pd
@@ -102,7 +102,7 @@ class VwmaMomentumStrategy(Strategy):
             "buying-vs-selling gauge) is above 40, and volume beats its 45-bar average × 1.05.\n"
             "- Sells short when: price closes below a falling VWMA, RSI under 60, same volume check.\n"
             "- Closes the trade when: price closes back across the VWMA and the VWMA has turned against the "
-            "trade. Backtests may flip straight into the opposite trade on that bar.\n"
+            "trade. If the opposite entry is valid on that bar, it flips straight into it (live too).\n"
             "- Stop loss: none.\n\n"
             "Good to know: new trades open only in the UTC windows 00:00–04:00, 05:00–09:00 and "
             "12:30–16:00 unless Trade 24/7 is on; exits fire any time. RSI and volume checks can be "
@@ -219,8 +219,16 @@ class VwmaMomentumStrategy(Strategy):
         p = self.p
         return max(int(p["vwma_length"]), int(p["rsi_length"]), int(p["vol_length"])) * 4
 
+    def reset_position(self, state: dict) -> None:
+        state["pos"] = 0
+        state["count"] = 0
+
     # ---- on_candle (live) ---------------------------------------------
-    def on_candle(self, candle: dict, state: dict) -> Optional[Signal]:
+    def on_candle(self, candle: dict, state: dict) -> Union[Signal, list[Signal], None]:
+        """Mirrors the backtest engine bar for bar: exits first (any time of day), then a
+        new entry or one more stacked tranche (up to `pyramiding`) when the entry
+        condition holds. An exit bar whose opposite entry is valid flips on that bar.
+        State: buf, pos (0/1/-1), count (open tranches)."""
         if not bool(candle.get("isClosed", False)):
             return None
         p = self.p
@@ -264,26 +272,35 @@ class VwmaMomentumStrategy(Strategy):
                     break
 
         rsi_v = float(rsi.iloc[-1])
-        v = float(vol.iloc[-1]); va = float(vol_avg.iloc[-1]) if np.isfinite(vol_avg.iloc[-1]) else 0.0
+        v = float(vol.iloc[-1]); va = float(vol_avg.iloc[-1])   # NaN avg → volume check fails, like the backtest
 
         rsi_long_ok  = (not bool(p["use_rsi_filter"])) or (rsi_v > float(p["rsi_long_min"]))
         rsi_short_ok = (not bool(p["use_rsi_filter"])) or (rsi_v < float(p["rsi_short_max"]))
         vol_ok = (not bool(p["use_volume_filter"])) or (v > va * float(p["vol_mult"]))
 
         sides = p["sides"]
-        pos = state.get("pos", 0)
-        if pos == 0 and in_sess:
-            if sides.get("long") and c > vw and sl > 0 and rsi_long_ok and vol_ok:
-                state["pos"] = 1
-                return Signal(side="long", kind="entry", price=c, time=ts, reason="vwma_up")
-            if sides.get("short") and c < vw and sl < 0 and rsi_short_ok and vol_ok:
-                state["pos"] = -1
-                return Signal(side="short", kind="entry", price=c, time=ts, reason="vwma_down")
-            return None
+        long_ok  = bool(in_sess and sides.get("long")  and c > vw and sl > 0 and rsi_long_ok  and vol_ok)
+        short_ok = bool(in_sess and sides.get("short") and c < vw and sl < 0 and rsi_short_ok and vol_ok)
+        cap = max(1, int(p.get("pyramiding", 1)))
+        pos = int(state.get("pos", 0))
+        count = int(state.get("count", 1 if pos != 0 else 0))   # older saved states have no count
+
+        sigs: list[Signal] = []
+        # Exits first, not session-gated (the engine closes every tranche at once).
         if pos == 1 and c < vw and sl < 0:
-            state["pos"] = 0
-            return Signal(side="long", kind="exit", price=c, time=ts, reason="vwma_flip")
-        if pos == -1 and c > vw and sl > 0:
-            state["pos"] = 0
-            return Signal(side="short", kind="exit", price=c, time=ts, reason="vwma_flip")
-        return None
+            sigs.append(Signal(side="long", kind="exit", price=c, time=ts, reason="vwma_flip"))
+            pos, count = 0, 0
+        elif pos == -1 and c > vw and sl > 0:
+            sigs.append(Signal(side="short", kind="exit", price=c, time=ts, reason="vwma_flip"))
+            pos, count = 0, 0
+        # Then a new entry, or one more tranche on the side already held.
+        if long_ok and (pos == 0 or (pos == 1 and count < cap)):
+            sigs.append(Signal(side="long", kind="entry", price=c, time=ts, reason="vwma_up"))
+            pos, count = 1, count + 1
+        elif short_ok and (pos == 0 or (pos == -1 and count < cap)):
+            sigs.append(Signal(side="short", kind="entry", price=c, time=ts, reason="vwma_down"))
+            pos, count = -1, count + 1
+        state["pos"], state["count"] = pos, count
+        if not sigs:
+            return None
+        return sigs[0] if len(sigs) == 1 else sigs
