@@ -435,6 +435,13 @@ closes the long in one order, where QuantLab would emit EXIT_LONG then SELL.
   first, so a bare name would be shadowed. MEXC's API keeps only ~30 days of 1m and ~1 year
   of 5m/15m: re-download regularly so the saved file keeps growing past that window. CME futures (ES/NQ/CL/GC) via
   Databento need `DATABENTO_API_KEY` in `backend/.env`.
+- **Built (not downloaded) 1h/4h:** `python scripts/build_timeframes.py` merges the saved 15m
+  candles into `data/binance_from15m/{SYMBOL}_{1h,4h}.parquet` (all 182 Binance coins, built
+  Dec 01, 2026). The separate folder is the mark: the app shows them as broker
+  `binance_from15m`, a real download in `data/binance/` sits beside them, and each file holds a
+  `quantlab.built_from` note (`built_info(path)`). They don't refresh themselves: re-run after
+  re-downloading 15m. Checked against the downloaded BTCUSDT 1h: 17,519 of 17,519 finished
+  hours identical.
 
 ## Regime detection
 
