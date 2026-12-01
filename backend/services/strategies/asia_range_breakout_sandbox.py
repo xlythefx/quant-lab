@@ -1,34 +1,41 @@
 """
 ICT Asia Range Breakout (Sandbox) — failed-sweep fade of the Asia box (long by default).
 
+Matches the TradingView port pine/asia_range_breakout_sandbox.pine bar-for-bar,
+defaults included (aligned Dec 01, 2026; parity test in tests/test_asia_sandbox.py).
+
 THE RULE (range LOW 1000 / HIGH 2000, default sessions in PH time = UTC+8):
 
-  BOX     08:00–12:00 PH (00:00–04:00 UTC). The high/low of these bars is the
-          day's range box, frozen at noon PH.
+  BOX     08:00–10:00 PH (00:00–02:00 UTC). The high/low of these bars is the
+          day's range box, frozen at 10:00 PH.
 
-  ENTRY   12:00–17:00 PH (04:00–09:00 UTC) only. A bar WICKS below 1000 (no close
+  ENTRY   11:00–17:00 PH (03:00–09:00 UTC) only. A bar WICKS below 1000 (no close
           below required) and that SAME bar CLOSES back above 1000 — the wick
           took the liquidity, the close proves the grab failed. Buy at the next
           candle's open. If instead a bar CLOSES at/below 1000 the range did not
           hold, so longs are dead for the rest of the UTC day.
-          One trade per day.
+          One trade per day. The hour between the box and the entry window does
+          nothing: the box is frozen and no entry can fire.
 
   TP      the other side of the box (2000), pinned to the box the trade ENTERED
           on. It never retargets to a later day's box.
 
   STOP    a bar CLOSES back outside the range (at/below 1000) → exit at the next
           open. This only arms from the Nth candle after entry (`stop_after_bars`,
-          default 5): price sits near the low right after a sweep, so an instant
+          default 20): price sits near the low right after a sweep, so an instant
           "close below = out" would stop you on noise. N=1 arms it on the very
           next bar if you want immediate protection.
 
   CUTOFF  04:00 PH the next morning (20:00 UTC) — close at market whatever the
           P&L. Note 04:00 PH is 20:00 UTC on the SAME UTC day as the entry, so
-          the whole cycle lives inside one UTC day. Max hold is 11–16 hours.
+          the whole cycle lives inside one UTC day. Max hold is 11–17 hours.
 
-  WEEKEND Saturday/Sunday (UTC day) are off by default (`skip_weekends`): no box,
-          no entries. The setup feeds on London/NY liquidity, which is absent
-          at the weekend. Friday's trade is already flat by the 20:00 UTC cutoff.
+  DAYS    One on/off switch per weekday (UTC day): `trade_mon` … `trade_sun`.
+          Saturday and Sunday are off by default — the setup feeds on London/NY
+          liquidity, which is absent at the weekend. The box is still drawn on
+          an off day; the switch only blocks NEW entries. An open trade is always
+          managed to its exit. Friday's trade is already flat by the 20:00 UTC
+          cutoff.
 
   SHORT   (`sides`, default long only) the exact mirror: a bar WICKS above the box
           high and the SAME bar CLOSES back below it → sell at the next open. TP =
@@ -86,9 +93,7 @@ import pandas as pd
 from services.strategies.base import (
     Strategy, StrategyMeta, ParamSpec, ParamType, Signal, OverlaySpec,
 )
-from services.strategies.session_utils import (
-    parse_hhmm, in_window_live, session_mask, is_weekend_utc,
-)
+from services.strategies.session_utils import parse_hhmm, in_window_live, session_mask
 from services.strategies.regime import RegimeDetector, _regime_labels, _regime_params
 
 
@@ -107,6 +112,22 @@ def _entry_side(lo, hi, c, bh, bl, depth, can_long, can_short) -> int:
     if go_long and go_short:
         return 0
     return 1 if go_long else -1 if go_short else 0
+
+
+# Per-weekday entry switches, Monday first (the Pine's tradeMon … tradeSun).
+_DAY_KEYS = ("trade_mon", "trade_tue", "trade_wed", "trade_thu", "trade_fri", "trade_sat", "trade_sun")
+_DAY_DEFAULTS = (True, True, True, True, True, False, False)
+
+
+def _weekday_utc(ts):
+    """Mon=0 .. Sun=6 by the UTC calendar day; scalar or numpy array of epoch
+    seconds. 1970-01-01 was a Thursday, hence the +3."""
+    return (np.asarray(ts, dtype=np.int64) // 86400 + 3) % 7
+
+
+def _days_on(p) -> np.ndarray:
+    """The 7 switches as a bool array indexed by _weekday_utc."""
+    return np.array([bool(p.get(k, d)) for k, d in zip(_DAY_KEYS, _DAY_DEFAULTS)])
 
 
 def _box_stop_level(side, bh, bl, enabled, mult) -> float:
@@ -168,20 +189,25 @@ class AsiaRangeBreakoutSandboxStrategy(Strategy):
     PARAM_SCHEMA = [
         # ---- Asia range: the box is the high/low of these bars each UTC day ----
         ParamSpec("asia_session", ParamType.SESSIONS,
-                  {"asia": {"enabled": True, "start": "00:00", "end": "04:00"}},
+                  {"asia": {"enabled": True, "start": "00:00", "end": "02:00"}},
                   group="Asia Range",
                   description="UTC window whose high/low form the day's range box. "
-                              "Default 00:00-04:00 UTC = 08:00-12:00 PH."),
+                              "Default 00:00-02:00 UTC = 08:00-10:00 PH."),
         # ---- Entry window ----
         ParamSpec("entry_session", ParamType.SESSIONS,
-                  {"entry": {"enabled": True, "start": "04:00", "end": "09:00"}},
+                  {"entry": {"enabled": True, "start": "03:00", "end": "09:00"}},
                   group="Entry Window",
                   description="UTC window where a sweep+reclaim may open a trade. "
-                              "Default 04:00-09:00 UTC = 12:00-17:00 PH."),
-        ParamSpec("skip_weekends", ParamType.BOOL, True, group="Entry Window",
-                  description="No box and no new trades on Saturday/Sunday (UTC day). The setup "
-                              "relies on London/NY liquidity, which is absent at the weekend. A "
-                              "Friday trade is already closed by the time cutoff before Saturday."),
+                              "Default 03:00-09:00 UTC = 11:00-17:00 PH."),
+        # ---- Trading days (UTC weekday; new entries only — open trades always exit) ----
+        *[ParamSpec(k, ParamType.BOOL, d, group="Trading days",
+                    description=(f"Allow new entries on {name} (UTC day). The box is still drawn; "
+                                 "an open trade is always managed to its exit."
+                                 + (" Weekends are off by default: the setup relies on London/NY "
+                                    "liquidity." if name in ("Saturday", "Sunday") else "")))
+          for k, d, name in zip(_DAY_KEYS, _DAY_DEFAULTS,
+                                ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+                                 "Saturday", "Sunday"))],
         # ---- Direction ----
         ParamSpec("sides", ParamType.SIDES, {"long": True, "short": False}, group="Direction",
                   description="Long = fade a sweep BELOW the box (buy, target the top). Short = the "
@@ -194,7 +220,7 @@ class AsiaRangeBreakoutSandboxStrategy(Strategy):
                               "box height. 0 = any poke past the line counts (the default). 0.25 = the "
                               "wick must travel a quarter of the range below the low."),
         # ---- The structural stop ----
-        ParamSpec("stop_after_bars", ParamType.INT, 5, min=1, max=200, step=1, group="Stop",
+        ParamSpec("stop_after_bars", ParamType.INT, 20, min=1, max=200, step=1, group="Stop",
                   description="Grace period in candles. From this many bars after entry, a bar CLOSING "
                               "back at/below the box low exits the trade. Before it, nothing can close "
                               "the position at any price. Set 1 to arm the stop on the very next bar."),
@@ -254,17 +280,18 @@ class AsiaRangeBreakoutSandboxStrategy(Strategy):
                      "filter. One trade/day, no ATR."),
         schema=PARAM_SCHEMA,
         guide=(
-            "Boxes the Asia-session high and low (00:00-04:00 UTC) and fades a one-bar 'liquidity "
+            "Boxes the Asia-session high and low (00:00-02:00 UTC) and fades a one-bar 'liquidity "
             "sweep': price pokes past the box to trigger other traders' orders, then snaps back.\n\n"
-            "- Buys (long) when: between 04:00 and 09:00 UTC a bar's wick dips below the box and "
+            "- Buys (long) when: between 03:00 and 09:00 UTC a bar's wick dips below the box and "
             "the same bar closes back above it. Entry at the next bar's open.\n"
             "- Sells short when: off by default (the mirror image).\n"
             "- Closes the trade when: a bar closes at or above the box top, or at 20:00 UTC.\n"
-            "- Stop loss: from the 5th bar after entry, a close at or below the box low. Nothing "
+            "- Stop loss: from the 20th bar after entry, a close at or below the box low. Nothing "
             "protects the trade before that.\n\n"
             "Good to know: a simpler, no-ATR take on ICT Asia Range Breakout, with sessions set in "
             "Philippine time (UTC+8). A close below the box cancels longs for the day. One trade "
-            "per UTC day, weekends off."
+            "per UTC day; each weekday has its own on/off switch (weekends off). Same defaults as "
+            "the TradingView port."
         ),
     )
 
@@ -329,13 +356,11 @@ class AsiaRangeBreakoutSandboxStrategy(Strategy):
         box_top_disp = np.full(n, np.nan)
         box_bot_disp = np.full(n, np.nan)
 
-        skip_wk = bool(p.get("skip_weekends", True))
+        # Per-weekday switches gate NEW entries only (the box is drawn every day).
+        day_ok = _days_on(p)[_weekday_utc(time_a)]
 
         # Pass 1 — freeze each UTC day's Asia box onto that day's post-Asia bars.
-        # No box on a skipped weekend day means no entry can arm that day.
         for d in np.unique(day_a):
-            if skip_wk and is_weekend_utc(d * 86400):
-                continue
             day_idx = np.nonzero(day_a == d)[0]
             asia_idx = day_idx[asia_mask[day_idx]]
             if asia_idx.size == 0:
@@ -387,7 +412,7 @@ class AsiaRangeBreakoutSandboxStrategy(Strategy):
             bl = box_bot_disp[t]
             can_long = allow_long and not long_dead
             can_short = allow_short and not short_dead
-            if (done_today or not (can_long or can_short) or not np.isfinite(bh)
+            if (not day_ok[t] or done_today or not (can_long or can_short) or not np.isfinite(bh)
                     or not np.isfinite(bl) or asia_mask[t] or not entry_mask[t]):
                 continue
 
@@ -477,10 +502,9 @@ class AsiaRangeBreakoutSandboxStrategy(Strategy):
         in_asia = _in(p["asia_session"])
         in_entry = _in(p["entry_session"])
 
-        # Extend the Asia box while inside the Asia window (never on a skipped
-        # weekend day — no box means no entry, exactly like the backtest).
-        weekend_off = bool(p.get("skip_weekends", True)) and bool(is_weekend_utc(ts))
-        if in_asia and not weekend_off:
+        # Extend the Asia box while inside the Asia window (every day; the weekday
+        # switches only block new entries, exactly like the backtest and the Pine).
+        if in_asia:
             bh0 = state.get("box_high")
             bl0 = state.get("box_low")
             state["box_high"] = hi if bh0 is None else max(bh0, hi)
@@ -509,6 +533,8 @@ class AsiaRangeBreakoutSandboxStrategy(Strategy):
         sides = p.get("sides") or {}
         can_long = bool(sides.get("long", True)) and not state.get("long_dead")
         can_short = bool(sides.get("short", False)) and not state.get("short_dead")
+        if not _days_on(p)[_weekday_utc(ts)]:
+            return None
         if state.get("done_today") or not (can_long or can_short):
             return None
         box_high = state.get("box_high")

@@ -1,21 +1,22 @@
 // =============================================================================
 // ICT Asia Range Breakout (Sandbox) — TradingView port
 // Mirror of backend/services/strategies/asia_range_breakout_sandbox.py
+// (same logic AND the same defaults; parity test in backend/tests/test_asia_sandbox.py)
 //
 // THE RULE (range LOW 1000 / HIGH 2000; default sessions shown in PH = UTC+8)
-//   BOX     08:00-12:00 PH (00:00-04:00 UTC) -> the day's range box, frozen at noon.
-//   ENTRY   12:00-17:00 PH (04:00-09:00 UTC) only. A bar WICKS below 1000 and that
+//   BOX     08:00-10:00 PH (00:00-02:00 UTC) -> the day's range box, frozen at 10:00.
+//   ENTRY   11:00-17:00 PH (03:00-09:00 UTC) only. A bar WICKS below 1000 and that
 //           SAME bar CLOSES back above 1000 -> buy next bar's open.
 //           A bar CLOSING at/below 1000 means the range did not hold: no fade today.
 //           One trade per UTC day. LONG ONLY.
+//   DAYS    Per-weekday on/off toggles (Mon-Sun, UTC day). Sat/Sun OFF by default.
+//           They block NEW entries only; the box is still drawn on an off day.
 //   TP      the other side of the box (2000), pinned to the ENTRY box forever.
 //   STOP    a bar CLOSES back at/below 1000 -> exit. Armed only from the Nth candle
-//           after entry (stopAfterBars, default 5). Set 1 to arm it immediately.
+//           after entry (stopBars, default 20). Set 1 to arm it immediately.
 //   CUTOFF  20:00 UTC = 04:00 PH next morning -> close at market, whatever the P&L.
 //           04:00 PH is 20:00 UTC on the SAME UTC day as the entry, so the whole
-//           cycle lives inside one UTC day. Max hold 11-16 hours.
-//   WEEKEND Saturday/Sunday (UTC day) off by default: no box, no entries. Friday's
-//           trade is already flat by the 20:00 UTC cutoff.
+//           cycle lives inside one UTC day. Max hold 11-17 hours.
 //
 //   NO PRICE STOP BEFORE BAR N, by design. Between entry and bar N nothing closes
 //   the position at any price. On a 25x live account that is a real liquidation
@@ -39,9 +40,9 @@
 // Alert setup:
 //   1. Create an alert on THIS strategy.
 //   2. Condition: "Order fills only".
-//   3. Message:
+//   3. Message (type the real secret in TradingView only — never in this file):
 //        {
-//          "secret": "binance_bot",
+//          "secret": "<YOUR_WEBHOOK_SECRET>",
 //          "strategy": "ICT-Asia-SBX",
 //          "leverage": "25",
 //          "action": "{{strategy.order.comment}}",
@@ -81,24 +82,21 @@ strategy("ICT Asia Range Breakout (Sandbox)",
      process_orders_on_close  = false,
      initial_capital          = 100000,
      default_qty_type         = strategy.percent_of_equity,
-     default_qty_value        = 3,
+     default_qty_value        = 50,
      calc_on_every_tick       = false)
 
 // ---------------------------------------------------------------- inputs ----
-asiaSess  = input.session("0000-0400", "Asia range (UTC)",   group = "Sessions",
-     tooltip = "UTC window whose high/low form the day's range box. Default 0000-0400 UTC = 08:00-12:00 PH.")
-entrySess = input.session("0400-0900", "Entry window (UTC)", group = "Sessions",
-     tooltip = "UTC window where a sweep+reclaim may open a trade. Default 0400-0900 UTC = 12:00-17:00 PH.")
-skipWkd   = input.bool(true, "Skip weekends (Sat/Sun UTC)", group = "Sessions",
-     tooltip = "No box and no new trades on Saturday/Sunday (UTC day). The setup relies on London/NY " +
-               "liquidity, which is absent at the weekend.")
+asiaSess  = input.session("0000-0200", "Asia range (UTC)",   group = "Sessions",
+     tooltip = "UTC window whose high/low form the day's range box. Default 0000-0200 UTC = 08:00-10:00 PH.")
+entrySess = input.session("0300-0900", "Entry window (UTC)", group = "Sessions",
+     tooltip = "UTC window where a sweep+reclaim may open a trade. Default 0300-0900 UTC = 11:00-17:00 PH.")
 
 brkDepth  = input.float(0.0, "Break depth (x box height)", minval = 0.0, maxval = 2.0, step = 0.05,
      group = "Sweep",
      tooltip = "How far below the box low the WICK must reach, as a fraction of the box height. " +
                "0 = any poke past the line counts.")
 
-stopBars  = input.int(5, "Stop arms after N candles", minval = 1, maxval = 200,
+stopBars  = input.int(20, "Stop arms after N candles", minval = 1, maxval = 200,
      group = "Stop",
      tooltip = "Grace period. From this many bars after entry, a bar CLOSING back at/below the box low " +
                "exits the trade. Before it, nothing can close the position at any price. 1 = arm immediately.")
@@ -107,11 +105,28 @@ cutoffH   = input.int(20, "Force-exit hour (UTC)", minval = 0, maxval = 23,
      group = "Stop",
      tooltip = "Close any open position at market from this UTC hour. 20 = 04:00 PH the next morning.")
 
+// Trading days — judged on the UTC day, which is the same day as PH for the default windows.
+tradeMon  = input.bool(true,  "Monday",    group = "Trading days",
+     tooltip = "Allow new entries on this UTC weekday. Weekends are OFF by default.")
+tradeTue  = input.bool(true,  "Tuesday",   group = "Trading days")
+tradeWed  = input.bool(true,  "Wednesday", group = "Trading days")
+tradeThu  = input.bool(true,  "Thursday",  group = "Trading days")
+tradeFri  = input.bool(true,  "Friday",    group = "Trading days")
+tradeSat  = input.bool(false, "Saturday",  group = "Trading days")
+tradeSun  = input.bool(false, "Sunday",    group = "Trading days")
+
 // ------------------------------------------------------------------ clocks ----
 inAsia  = not na(time(timeframe.period, asiaSess,  "UTC"))
 inEntry = not na(time(timeframe.period, entrySess, "UTC"))
-dow     = dayofweek(time, "UTC")
-wkdOff  = skipWkd and (dow == dayofweek.saturday or dow == dayofweek.sunday)
+
+// Weekday of the current bar in UTC, then look up its toggle.
+dow   = dayofweek(time, "UTC")
+dayOk = dow == dayofweek.monday    ? tradeMon :
+     dow == dayofweek.tuesday   ? tradeTue :
+     dow == dayofweek.wednesday ? tradeWed :
+     dow == dayofweek.thursday  ? tradeThu :
+     dow == dayofweek.friday    ? tradeFri :
+     dow == dayofweek.saturday  ? tradeSat : tradeSun
 
 // ------------------------------------------------------------------- state ----
 // curDay seeds at -1, NOT na: in Pine `x != na` evaluates to na (falsy), so an
@@ -136,9 +151,8 @@ if dayId != curDay
     longDead  := false
     doneToday := false
 
-// Extend the Asia box while inside the Asia window (never on a skipped weekend
-// day -- no box means no entry, exactly like the Python).
-if inAsia and not wkdOff
+// Extend the Asia box while inside the Asia window.
+if inAsia
     boxHi := na(boxHi) ? high : math.max(boxHi, high)
     boxLo := na(boxLo) ? low  : math.min(boxLo, low)
 
@@ -163,7 +177,8 @@ if pos != 0
 if not acted
     stopLvl := na
     boxOk   = not na(boxHi) and not na(boxLo) and boxHi > boxLo
-    if not doneToday and not longDead and boxOk and not inAsia and inEntry
+    // dayOk gates NEW ENTRIES only; open trades are always managed to exit.
+    if dayOk and not doneToday and not longDead and boxOk and not inAsia and inEntry
         sweepLo = boxLo - brkDepth * (boxHi - boxLo)
         if low < sweepLo and close > boxLo
             strategy.entry("Long", strategy.long, comment = "BUY")
