@@ -179,10 +179,12 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 > and alias **`ANN Strategy V3`**. They post to **`https://api.nexastaging.com/binance_webhook`**,
 > the Binance MAIN feed. Its secret is the bot's code constant (`hooks.WEBHOOK_SECRET`), and
 > 182 sets none in `.env`.
-> - **`ann_strategy_v3.py` was copied to 191 BY HAND (just that file; commit `41e7259`), then
->   QuantLab was restarted.** The box's code is otherwise still the Oct 27 deploy (`2db9079`).
->   The next `deploy_ubuntu.py code` ships the whole local tree, uncommitted research
->   included, so check `git status` first.
+> - `ann_strategy_v3.py` was first copied to 191 by hand (Nov 24, commit `41e7259`).
+>   **Superseded Dec 01, 2026 15:46 UTC:** a full `deploy_ubuntu.py code` shipped commit
+>   `dc80d26` (ORB, hold-time panels, ICT Sandbox = TradingView, Nexa V2 and other research).
+>   Backup `/root/quantlab-backups/20261201-154636/`. All 19 rules were RUNNING again by 15:48:37.
+>   Every `code` deploy ships the whole local tree, uncommitted files included, so check
+>   `git status` first.
 > - Snapshot: `/root/quantlab-backups/manual-20261124-094754-before-ann-v3/` and
 >   `…/live_alerts.json.20261124-before-ann-v3`.
 > - **Who trades it** is decided by Nexa's Strategy Routing, not here. Every main-feed account
