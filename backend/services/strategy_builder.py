@@ -1,18 +1,28 @@
 """
 AI Strategy Builder — the streaming, tool-using chat behind the Strategy Sandbox.
 
-A single Claude (claude-sonnet-4-6) conversation that can:
-  - list_strategies / read_strategy / run_backtest   (SAFE — run automatically)
+The model's instructions are the markdown files in backend/skills/strategy-builder/
+(how to behave, the strategy-file contract, the four live actions BUY / SELL /
+EXIT_LONG / EXIT_SHORT, a reference template, and the Pine Script rules). They are
+read on every request, so editing a file changes the chat without a code change.
+
+A single Claude (claude-opus-5-5) conversation that can:
+  - list_strategies / read_strategy / run_backtest /
+    check_live_parity                                 (SAFE — run automatically)
   - create_strategy / edit_strategy /
     archive_strategy / delete_strategy                (MUTATING — user must approve)
 
-The whole conversation lives in the browser and is re-sent each turn (like
-ai_insights.chat_walkforward). This module owns the agentic loop and streams
-the turn to the frontend over SSE. When Claude calls a SAFE tool we run it and
-keep going; when it calls a MUTATING tool we DON'T run it — we emit a `proposal`
-event and stop, so the UI can show an Approve/Reject card. On the next request
-(`pending_action`) we execute (or decline) the approved tool, feed the result
-back, and let Claude continue.
+Every create/edit is followed by a load-and-backtest smoke test and the LIVE CHECK
+(services/live_check.py): on_candle replayed candle by candle must send the same
+actions on the same candles as vectorized(), across a simulated restart.
+
+The whole conversation lives in the browser and is re-sent each turn. It is kept
+APPEND-ONLY and replayed verbatim (thinking blocks included): Opus 5.5's thinking
+blocks are bound to the exact conversation that produced them, so the system
+prompt and tools never vary between requests — the chart the user is looking at
+rides in each user message as a "[Chart: SYMBOL TF]" line instead. If the rules
+files are edited mid-conversation, `drop_block` drops the stale thinking instead
+of failing the request.
 
 SSE events emitted (each: "event: <name>\\ndata: <json>\\n\\n"):
   token            {text}                  streaming assistant text
@@ -28,164 +38,63 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from typing import Iterator
 
-from services import ai_insights, market_data, portfolio_runner, strategy_files, strategy_registry
+from config import SKILLS_DIR
+from services import (ai_insights, live_check, market_data, portfolio_runner,
+                      strategy_files, strategy_registry)
 from services.portfolio_runner import StrategySpec
 
 log = logging.getLogger(__name__)
 
-_MODEL = "claude-sonnet-4-6"
-_MAX_TOKENS = 8000
-_MAX_TURNS = 8            # backstop against a runaway tool loop
-_READ_CAP = 24000        # truncate read_strategy source fed to the model
+_MODEL = "claude-opus-5-5"
+_EFFORT = "medium"        # Opus 5.5's own default; raise to "high" if code quality slips
+_MAX_TOKENS = 32000       # thinking counts toward this, and create/edit carry a whole file
+_MAX_TURNS = 10           # backstop against a runaway tool loop
+_READ_CAP = 24000         # truncate read_strategy source fed to the model
+_BETAS = [
+    "server-side-fallback-2026-07-01",      # retry a safety-classifier refusal on another model
+    "thinking-binding-controls-2026-08-01",  # lets us set drop_block below
+]
+RULES_DIR = os.path.join(SKILLS_DIR, "strategy-builder")
 
-ALLOWED_SYMBOLS = ("BTCUSDT", "ES")
-SAFE_TOOLS = {"list_strategies", "read_strategy", "run_backtest"}
+SAFE_TOOLS = {"list_strategies", "read_strategy", "run_backtest", "check_live_parity"}
 MUTATING_TOOLS = {"create_strategy", "edit_strategy", "archive_strategy", "delete_strategy"}
 
 
 # ---------------------------------------------------------------------------
-# System prompt: behaviour + the authoring contract (cached) + live context
+# System prompt = the rules files, in file-name order (README.md is for people)
 # ---------------------------------------------------------------------------
 
-_AUTHORING_GUIDE = '''You are the AI Strategy Builder inside "QuantLab", a personal trading-research app. \
-You help the user turn a plain-English trading idea into a real, runnable strategy file, tune or fix \
-existing ones, back-test them, and archive/delete them. Your user is NOT a quant — they are smart but \
-new to trading jargon.
-
-HOW TO BEHAVE
-- Be warm, concise and plain-spoken. The first time you use a finance term, define it in one short line \
-in parentheses, e.g. "drawdown (the worst drop from a previous peak)".
-- INTERROGATE BEFORE YOU BUILD. Ask a few focused questions to pin down the idea: which market, long/short \
-or both, what triggers a buy/sell, how to exit, whether to use a stop-loss, and any time-of-day limits. \
-Meet the user halfway — propose sensible defaults and say which option you'd recommend and why. Don't \
-dump all questions at once; have a natural back-and-forth.
-- TELL THEM WHAT YOU'LL DO, THEN DO IT. Before any change to a file, explain in one or two plain sentences \
-what you're about to create/edit/delete. Then call the matching tool. Calling a create/edit/delete/archive \
-tool does NOT change anything by itself — it shows the user an Approve/Reject card, so you don't need to \
-separately ask "shall I proceed?". After they approve you'll see the result and can continue.
-- Only two markets are available right now: BTCUSDT (Bitcoin, a crypto pair) and ES (the S&P 500 futures \
-contract, $50 per index point). If the user asks for anything else, say it's not wired up yet.
-- After you create or edit a strategy, offer to back-test it (try it on past data) and, once you have \
-results, interpret them in plain words rather than reciting raw numbers.
-
-THE STRATEGY FILE CONTRACT (follow EXACTLY when writing code)
-- One Python file per strategy, saved as services/strategies/<id>.py. The <id> is a lowercase slug \
-(letters, digits, underscores) and MUST equal the StrategyMeta id and the file name you pass to the tool.
-- Import ONLY numpy, pandas, and from services.strategies.base. No other imports, no file/network access.
-- Define a class subclassing Strategy with: PARAM_SCHEMA (list of ParamSpec), META (StrategyMeta), \
-optional OVERLAYS (list of OverlaySpec), and methods vectorized(self, df) and on_candle(self, candle, state).
-- vectorized(df) receives a DataFrame with columns time, open, high, low, close, volume and MUST return \
-that same DataFrame with these columns added (one row per input bar, do not drop/reindex rows):
-    entry_long, entry_short, exit_long, exit_short  -> boolean arrays (when to open/close)
-    stop_price                                       -> float array, np.nan when no stop is active
-  Plus one column per OverlaySpec.from_column for any chart lines you declare.
-- CAUSAL ONLY: a value at bar i may use only bars 0..i (use .rolling()/.shift(), never look ahead).
-- Always walk position state in a simple loop so you emit clean entry/exit *edges* (open only when flat, \
-close only when in a position) — see the template.
-- SIZING: always include BOTH a `risk_pct` (FLOAT) param and a `contracts` (INT) param. The engine picks \
-automatically: BTCUSDT uses risk_pct (% of equity per trade, compounds); ES uses contracts (fixed, $50/pt). \
-You don't size positions in code — just expose the params.
-- on_candle is for live trading; for the sandbox just `return None` (back-testing uses vectorized()).
-
-REFERENCE TEMPLATE (a complete, valid moving-average-cross strategy — adapt it):
-```python
-from __future__ import annotations
-from typing import Optional
-import numpy as np
-import pandas as pd
-from services.strategies.base import (
-    Strategy, StrategyMeta, ParamSpec, ParamType, Signal, OverlaySpec,
-)
+def rules_files() -> list[str]:
+    return sorted(f for f in os.listdir(RULES_DIR)
+                  if f.lower().endswith(".md") and f.lower() != "readme.md")
 
 
-class MaCrossStrategy(Strategy):
-    PARAM_SCHEMA = [
-        ParamSpec("fast", ParamType.INT, 10, min=2, max=100, step=1, group="Moving averages"),
-        ParamSpec("slow", ParamType.INT, 30, min=5, max=300, step=1, group="Moving averages"),
-        ParamSpec("sides", ParamType.SIDES, {"long": True, "short": True}, group="Direction"),
-        ParamSpec("risk_pct", ParamType.FLOAT, 3.0, min=0.1, max=100.0, step=0.1, group="Risk",
-                  description="Crypto sizing: % of equity per trade."),
-        ParamSpec("contracts", ParamType.INT, 1, min=1, max=100, step=1, group="Risk",
-                  description="Futures sizing: contracts per trade (ES = $50/pt)."),
-    ]
-    META = StrategyMeta(
-        id="ma_cross",
-        name="MA Cross",
-        description="Go long when the fast moving average is above the slow one, short when below.",
-        schema=PARAM_SCHEMA,
-    )
-    OVERLAYS = [
-        OverlaySpec("fast_ma", "Fast MA", from_column="fast_ma", color="#fbbf24", line_width=2),
-        OverlaySpec("slow_ma", "Slow MA", from_column="slow_ma", color="#22d3ee", line_width=2),
-    ]
-
-    def vectorized(self, df: pd.DataFrame) -> pd.DataFrame:
-        p = self.p
-        out = df.copy()
-        close = out["close"].astype(float)
-        fast = close.rolling(p["fast"]).mean()
-        slow = close.rolling(p["slow"]).mean()
-
-        n = len(out)
-        entry_long = np.zeros(n, dtype=bool)
-        entry_short = np.zeros(n, dtype=bool)
-        exit_long = np.zeros(n, dtype=bool)
-        exit_short = np.zeros(n, dtype=bool)
-        fa = fast.to_numpy()
-        sa = slow.to_numpy()
-        allow_long = bool(p["sides"].get("long", True))
-        allow_short = bool(p["sides"].get("short", True))
-
-        pos = 0  # 0 flat, 1 long, -1 short
-        for t in range(n):
-            if not (np.isfinite(fa[t]) and np.isfinite(sa[t])):
-                continue
-            up = fa[t] > sa[t]
-            if pos == 0:
-                if up and allow_long:
-                    pos = 1; entry_long[t] = True
-                elif (not up) and allow_short:
-                    pos = -1; entry_short[t] = True
-            elif pos == 1:
-                if not up:
-                    exit_long[t] = True; pos = 0
-            else:
-                if up:
-                    exit_short[t] = True; pos = 0
-
-        out["entry_long"] = entry_long
-        out["entry_short"] = entry_short
-        out["exit_long"] = exit_long
-        out["exit_short"] = exit_short
-        out["stop_price"] = np.full(n, np.nan)
-        out["fast_ma"] = fast
-        out["slow_ma"] = slow
-        return out
-
-    def on_candle(self, candle: dict, state: dict) -> Optional[Signal]:
-        return None  # live mode not used by the sandbox
-```
-When you create or edit, pass the COMPLETE file content as `code` and a one-line plain-English `summary` \
-of what it does. Keep strategies simple and readable unless asked otherwise.'''
+def rules_text() -> str:
+    parts = []
+    for fname in rules_files():
+        with open(os.path.join(RULES_DIR, fname), "r", encoding="utf-8") as f:
+            parts.append(f"<!-- {fname} -->\n" + f.read().strip())
+    return "\n\n".join(parts)
 
 
-def _system(symbol: str, timeframe: str) -> list:
-    return [
-        {"type": "text", "text": _AUTHORING_GUIDE, "cache_control": {"type": "ephemeral"}},
-        {"type": "text",
-         "text": f"Current context: the user is looking at {symbol} on the {timeframe} timeframe. "
-                 f"Default to these for back-tests and the smoke-test unless they say otherwise."},
-    ]
+def _system() -> list:
+    # Must be byte-identical across a conversation (see module docstring).
+    return [{"type": "text", "text": rules_text(), "cache_control": {"type": "ephemeral"}}]
 
 
 # ---------------------------------------------------------------------------
-# Tool definitions
+# Tool definitions (fixed for the whole conversation)
 # ---------------------------------------------------------------------------
 
 _CODE_PROP = {"type": "string", "description": "The COMPLETE Python file content for the strategy."}
 _SUMMARY_PROP = {"type": "string", "description": "One-line plain-English summary of what this does (shown on the approval card)."}
+_MARKET_PROPS = {
+    "symbol": {"type": "string", "description": "Any market with saved data, e.g. BTCUSDT, LTCUSDT, ES."},
+    "timeframe": {"type": "string", "description": "e.g. 1m, 5m, 15m, 1h, 4h"},
+}
 
 TOOLS = [
     {
@@ -205,15 +114,28 @@ TOOLS = [
     },
     {
         "name": "run_backtest",
-        "description": "Back-test a registered strategy on historical data and show it on the chart. "
-                       "Returns headline stats. Symbol must be BTCUSDT or ES.",
+        "description": "Back-test a registered strategy on saved historical data and show it on the chart. "
+                       "Returns headline stats.",
         "input_schema": {
             "type": "object",
             "properties": {
-                "strategy_id": {"type": "string"},
-                "symbol": {"type": "string", "enum": list(ALLOWED_SYMBOLS)},
-                "timeframe": {"type": "string", "description": "e.g. 1m, 15m, 1h"},
-                "params": {"type": "object", "description": "Parameter overrides; omit to use defaults."},
+                "strategy_id": {"type": "string"}, **_MARKET_PROPS,
+                "params": {"type": "object", "description": "Setting overrides; omit to use defaults."},
+            },
+            "required": ["strategy_id", "symbol", "timeframe"], "additionalProperties": False,
+        },
+    },
+    {
+        "name": "check_live_parity",
+        "description": "The live check: replay the strategy's live part (on_candle) candle by candle and "
+                       "compare every BUY / SELL / EXIT_LONG / EXIT_SHORT with the backtest, across a "
+                       "simulated restart. Says LIVE-READY only when every candle matches.",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "strategy_id": {"type": "string"}, **_MARKET_PROPS,
+                "params": {"type": "object", "description": "Setting overrides; omit to use defaults."},
+                "bars": {"type": "integer", "description": "How many recent candles to check (300-20000, default 2000)."},
             },
             "required": ["strategy_id", "symbol", "timeframe"], "additionalProperties": False,
         },
@@ -221,7 +143,8 @@ TOOLS = [
     {
         "name": "create_strategy",
         "description": "Create a NEW strategy file. Requires user approval. After approval the file is "
-                       "written, the registry reloads, and a smoke back-test verifies it runs.",
+                       "written, the registry reloads, a smoke back-test verifies it runs, and the live "
+                       "check reports whether it is LIVE-READY.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -234,7 +157,8 @@ TOOLS = [
     {
         "name": "edit_strategy",
         "description": "Replace the full contents of an EXISTING strategy file. Requires user approval. "
-                       "The previous version is backed up and restored automatically if the new code fails.",
+                       "The previous version is backed up and restored automatically if the new code fails "
+                       "to load; the live check runs afterwards.",
         "input_schema": {
             "type": "object",
             "properties": {
@@ -272,21 +196,23 @@ TOOLS = [
 # Tool execution
 # ---------------------------------------------------------------------------
 
-def _check_symbol(symbol: str) -> str:
-    s = (symbol or "").upper().strip()
-    if s not in ALLOWED_SYMBOLS:
-        raise ValueError(f"only {', '.join(ALLOWED_SYMBOLS)} are available right now (got '{symbol}').")
-    return s
+def _market(symbol: str, timeframe: str) -> tuple[str, str]:
+    """Normalise and check that saved data exists; raise a fixable message if not."""
+    s = (symbol or "").strip().upper()
+    tf = (timeframe or "").strip()
+    if market_data.broker_for(s, tf) is None:
+        tfs = sorted({d["timeframe"] for d in market_data.list_datasets() if d.get("symbol") == s})
+        if tfs:
+            raise ValueError(f"no saved {tf} data for {s}. It has: {', '.join(tfs)}.")
+        raise ValueError(f"no saved data for {s}. It needs downloading first (Downloads page).")
+    return s, tf
 
 
 def _run_backtest(strategy_id: str, symbol: str, timeframe: str, params: dict) -> tuple[dict, dict]:
     """Run a single-strategy backtest via the same path as /api/strategies/run.
     Returns (full_result_for_chart, compact_stats_for_model)."""
-    symbol = _check_symbol(symbol)
+    symbol, timeframe = _market(symbol, timeframe)
     broker = market_data.broker_for(symbol, timeframe)
-    if broker is None:
-        raise ValueError(f"no cached data for {symbol} {timeframe}. "
-                         f"BTCUSDT has 1m/15m/1h; ES has 15m/1h.")
     spec = StrategySpec(strategy_id=strategy_id, symbol=symbol, timeframe=timeframe,
                         params=params or {}, priority=1, broker=broker)
     pres = portfolio_runner.run_portfolio([spec])
@@ -313,6 +239,12 @@ def _compact_strategy_list() -> list:
     return out
 
 
+def _with_live_check(res: dict) -> str:
+    """create/edit result for the model: the plain message + the live-check details."""
+    live = {k: v for k, v in (res.get("live_check") or {}).items() if k != "summary"}
+    return res["message"] + "\n\nLive check details: " + json.dumps(live, default=str)
+
+
 def _execute_tool(name: str, tool_input: dict, symbol: str, timeframe: str):
     """Run one tool. Returns (content_str, is_error, events) where events is a
     list of (sse_event_name, data) to emit to the client."""
@@ -328,20 +260,28 @@ def _execute_tool(name: str, tool_input: dict, symbol: str, timeframe: str):
             return src, False, [("tool_ran", {"name": name, "summary": f"Read {ti['strategy_id']}"})]
 
         if name == "run_backtest":
-            full, compact = _run_backtest(ti["strategy_id"], ti.get("symbol", symbol),
-                                          ti.get("timeframe", timeframe), ti.get("params") or {})
+            full, compact = _run_backtest(ti["strategy_id"], ti.get("symbol") or symbol,
+                                          ti.get("timeframe") or timeframe, ti.get("params") or {})
             return (json.dumps(compact, default=str), False,
                     [("backtest_result", {"result": full}),
                      ("tool_ran", {"name": name, "summary": f"Back-tested {ti['strategy_id']} on {full['symbol']} {full['timeframe']}"})])
 
-        if name == "create_strategy":
-            res = strategy_files.create_strategy(ti["strategy_id"], ti["code"], symbol, timeframe)
-            return res["message"], False, [("strategies_changed", {}),
-                                           ("tool_ran", {"name": name, "summary": res["message"]})]
-        if name == "edit_strategy":
-            res = strategy_files.edit_strategy(ti["strategy_id"], ti["code"], symbol, timeframe)
-            return res["message"], False, [("strategies_changed", {}),
-                                           ("tool_ran", {"name": name, "summary": res["message"]})]
+        if name == "check_live_parity":
+            s, tf = _market(ti.get("symbol") or symbol, ti.get("timeframe") or timeframe)
+            res = live_check.check_strategy(ti["strategy_id"], s, tf, ti.get("params") or {},
+                                            ti.get("bars") or live_check.DEFAULT_BARS)
+            res["summary"] = live_check.summary_line(res)
+            return (json.dumps(res, default=str), False,
+                    [("tool_ran", {"name": name, "summary": f"Live check {ti['strategy_id']} on {s} {tf}: {res['verdict']}"})])
+
+        if name in ("create_strategy", "edit_strategy"):
+            fn = strategy_files.create_strategy if name == "create_strategy" else strategy_files.edit_strategy
+            res = fn(ti["strategy_id"], ti["code"], symbol, timeframe)
+            verb = "Created" if name == "create_strategy" else "Updated"
+            verdict = (res.get("live_check") or {}).get("verdict", "")
+            return _with_live_check(res), False, [
+                ("strategies_changed", {}),
+                ("tool_ran", {"name": name, "summary": f"{verb} {res['strategy_id']} — {verdict}"})]
         if name == "archive_strategy":
             res = strategy_files.archive_strategy(ti["strategy_id"], bool(ti.get("archived", True)))
             return res["message"], False, [("strategies_changed", {}),
@@ -352,7 +292,7 @@ def _execute_tool(name: str, tool_input: dict, symbol: str, timeframe: str):
                                            ("tool_ran", {"name": name, "summary": res["message"]})]
 
         return f"ERROR: unknown tool '{name}'.", True, []
-    except strategy_files.StrategyFileError as e:
+    except (strategy_files.StrategyFileError, live_check.LiveCheckError, ValueError) as e:
         return f"ERROR: {e}", True, []
     except KeyError as e:
         return f"ERROR: strategy not found: {e}", True, []
@@ -380,27 +320,43 @@ def _friendly_error(e: Exception) -> str:
     return f"{type(e).__name__}: {e}"
 
 
-def _serialize_blocks(content) -> list:
-    """Anthropic content blocks -> minimal plain dicts we can store + resend."""
-    out = []
-    for b in content:
-        if b.type == "text":
-            out.append({"type": "text", "text": b.text})
-        elif b.type == "tool_use":
-            out.append({"type": "tool_use", "id": b.id, "name": b.name, "input": b.input})
-    return out
+def _block_dict(b) -> dict:
+    return b.model_dump(mode="json", exclude_none=True) if hasattr(b, "model_dump") else dict(b)
 
 
-def _stream_turn(client, messages, symbol, timeframe):
-    """Stream one model turn; yield token SSE; return (assistant_blocks, stop_reason)."""
-    with client.messages.stream(
+def serialize_blocks(content) -> list:
+    """Response content -> plain dicts we store and send back UNCHANGED.
+
+    Thinking blocks (with their signatures) are kept: in a tool loop they must be
+    replayed as they came. Empty text blocks are dropped (the API rejects them as
+    input). After a server-side fallback, only text and fallback blocks are kept
+    before the LAST fallback block — the declined model's thinking / tool calls
+    must not be echoed (the API uses the fallback block's position to validate)."""
+    blocks = [_block_dict(b) for b in content]
+    blocks = [b for b in blocks if not (b.get("type") == "text" and not (b.get("text") or "").strip())]
+    last_fb = max((i for i, b in enumerate(blocks) if b.get("type") == "fallback"), default=-1)
+    if last_fb > 0:
+        blocks = [b for i, b in enumerate(blocks)
+                  if i >= last_fb or b.get("type") in ("text", "fallback")]
+    return blocks
+
+
+def _stream_turn(client, messages):
+    """Stream one model turn; yield token SSE; return (assistant_blocks, final_message)."""
+    with client.beta.messages.stream(
         model=_MODEL, max_tokens=_MAX_TOKENS,
-        system=_system(symbol, timeframe), tools=TOOLS, messages=messages,
+        system=_system(), tools=TOOLS, messages=messages,
+        thinking={"type": "adaptive",
+                  "block_binding": {"prefix_mismatch_behavior": "drop_block"}},
+        output_config={"effort": _EFFORT},
+        cache_control={"type": "ephemeral"},
+        betas=_BETAS,
+        extra_body={"fallbacks": "default"},
     ) as stream:
         for text in stream.text_stream:
             yield _sse("token", {"text": text})
         final = stream.get_final_message()
-    return _serialize_blocks(final.content), final.stop_reason
+    return serialize_blocks(final.content), final
 
 
 def _result_block(tool_use_id, content, is_error):
@@ -408,6 +364,11 @@ def _result_block(tool_use_id, content, is_error):
     if is_error:
         block["is_error"] = True
     return block
+
+
+def _user_turn(text: str, symbol: str, timeframe: str) -> dict:
+    # The chart context lives in the (append-only) user turn, never in `system`.
+    return {"role": "user", "content": f"[Chart: {symbol} {timeframe}]\n{text}"}
 
 
 def stream_chat(body: dict) -> Iterator[str]:
@@ -425,7 +386,7 @@ def stream_chat(body: dict) -> Iterator[str]:
     pending = body.get("pending_action")
 
     if user_input:
-        messages.append({"role": "user", "content": user_input})
+        messages.append(_user_turn(user_input, symbol, timeframe))
 
     try:
         # Resume after an Approve/Reject: build tool_results for the last
@@ -446,6 +407,11 @@ def stream_chat(body: dict) -> Iterator[str]:
                         content, is_err, events = (
                             "The user declined this action. Ask what they'd like to change or try instead.",
                             False, [])
+                elif b["name"] in MUTATING_TOOLS:
+                    # Only ONE change is approved per card — never run a second one unapproved.
+                    content, is_err, events = (
+                        "Not run: only one change can be approved at a time. Propose it again on its own.",
+                        True, [])
                 else:
                     # A safe tool that rode along in the same turn — run it now.
                     content, is_err, events = _execute_tool(b["name"], b["input"], symbol, timeframe)
@@ -456,9 +422,30 @@ def stream_chat(body: dict) -> Iterator[str]:
 
         # Agentic model loop.
         for _ in range(_MAX_TURNS):
-            assistant_blocks, stop_reason = yield from _stream_turn(client, messages, symbol, timeframe)
+            assistant_blocks, final = yield from _stream_turn(client, messages)
+
+            if final.stop_reason == "refusal":
+                # Even the fallback model declined. Don't keep the partial turn.
+                cat = getattr(getattr(final, "stop_details", None), "category", None)
+                yield _sse("error", {"message": "Claude declined this request"
+                                     + (f" ({cat})" if cat else "") + ". Try rephrasing it."})
+                yield _sse("state", {"messages": messages})
+                yield _sse("done", {})
+                return
+
+            if final.stop_reason == "max_tokens":
+                # A cut-off tool call can't run; keep the rest of the turn.
+                messages.append({"role": "assistant",
+                                 "content": [b for b in assistant_blocks if b.get("type") != "tool_use"]
+                                 or [{"type": "text", "text": "(cut off)"}]})
+                yield _sse("error", {"message": "The reply was cut off (too long). Ask it to continue, "
+                                                "or to make the change in smaller steps."})
+                yield _sse("state", {"messages": messages})
+                yield _sse("done", {})
+                return
+
             messages.append({"role": "assistant", "content": assistant_blocks})
-            tool_uses = [b for b in assistant_blocks if b["type"] == "tool_use"]
+            tool_uses = [b for b in assistant_blocks if b.get("type") == "tool_use"]
 
             if not tool_uses:
                 yield _sse("state", {"messages": messages})

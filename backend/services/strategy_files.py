@@ -118,16 +118,36 @@ def _smoke_test(strategy_id: str, symbol: str, timeframe: str) -> None:
         raise StrategyFileError(f"vectorized() raised on a {symbol} {timeframe} "
                                 f"sample: {type(e).__name__}: {e}")
 
-    required = ["entry_long", "entry_short", "exit_long", "exit_short", "stop_price"]
-    missing = [c for c in required if c not in getattr(out, "columns", [])]
+    # The engine reads cond_*/bar_exit_* when present, else entry_*/exit_*.
+    cols = set(getattr(out, "columns", []))
+    pairs = [("entry_long", "cond_long"), ("entry_short", "cond_short"),
+             ("exit_long", "bar_exit_long"), ("exit_short", "bar_exit_short")]
+    missing = [a for a, b in pairs if a not in cols and b not in cols]
     if missing:
         raise StrategyFileError(
             "vectorized() must return the dataframe with these columns: "
-            + ", ".join(required) + f". Missing: {', '.join(missing)}."
+            "entry_long, entry_short, exit_long, exit_short (plus stop_price = NaN). "
+            f"Missing: {', '.join(missing)}."
         )
     if len(out) != len(small):
         raise StrategyFileError("vectorized() must return one row per input bar "
                                 "(don't drop/reindex rows).")
+    return symbol, timeframe
+
+
+def _live_check(strategy_id: str, symbol: str, timeframe: str) -> dict:
+    """Run the live check after a write. Never raises: a failed check leaves the
+    file in place (it still back-tests); the result tells Claude what to fix."""
+    from services import live_check
+    try:
+        res = live_check.check_strategy(strategy_id, symbol, timeframe)
+    except Exception as e:
+        log.warning("live check for %s failed to run: %s", strategy_id, e)
+        res = {"strategy_id": strategy_id, "symbol": symbol, "timeframe": timeframe,
+               "live_ready": False, "verdict": "NOT LIVE-READY",
+               "error": f"the live check could not run: {type(e).__name__}: {e}"}
+    res["summary"] = live_check.summary_line(res)
+    return res
 
 
 def _check_syntax(code: str) -> None:
@@ -155,15 +175,17 @@ def create_strategy(strategy_id: str, code: str,
         f.write(code)
     try:
         strategy_registry.reload_registry()
-        _smoke_test(sid, symbol, timeframe)
+        symbol, timeframe = _smoke_test(sid, symbol, timeframe)
     except StrategyFileError:
         # roll back: bin the bad file and refresh the registry
         if os.path.exists(path):
             _trash(path, sid)
         strategy_registry.reload_registry()
         raise
-    return {"ok": True, "strategy_id": sid,
-            "message": f"Created and verified strategy '{sid}' (smoke-tested on {symbol} {timeframe})."}
+    live = _live_check(sid, symbol, timeframe)
+    return {"ok": True, "strategy_id": sid, "live_check": live,
+            "message": f"Created strategy '{sid}'; it loads and back-tests on {symbol} {timeframe}. "
+                       + live["summary"]}
 
 
 def edit_strategy(strategy_id: str, code: str,
@@ -181,14 +203,16 @@ def edit_strategy(strategy_id: str, code: str,
         with open(path, "w", encoding="utf-8") as f:
             f.write(code)
         strategy_registry.reload_registry()
-        _smoke_test(sid, symbol, timeframe)
+        symbol, timeframe = _smoke_test(sid, symbol, timeframe)
     except StrategyFileError:
         # restore the previous good version
         shutil.copyfile(backup, path)
         strategy_registry.reload_registry()
         raise
-    return {"ok": True, "strategy_id": sid,
-            "message": f"Updated and verified '{sid}'. Previous version backed up to _trash/."}
+    live = _live_check(sid, symbol, timeframe)
+    return {"ok": True, "strategy_id": sid, "live_check": live,
+            "message": f"Updated '{sid}'; it loads and back-tests on {symbol} {timeframe} "
+                       f"(previous version backed up to _trash/). " + live["summary"]}
 
 
 def delete_strategy(strategy_id: str) -> dict:

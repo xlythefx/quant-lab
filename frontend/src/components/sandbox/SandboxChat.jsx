@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { streamStrategyBuilder } from "../../services/api.js";
+import Markdown from "../Markdown.jsx";
 
 /**
  * Claude-style chat for the Strategy Sandbox. Streams the builder turn over SSE,
@@ -11,7 +12,11 @@ const WELCOME =
   "Hi! I'm your strategy builder. Tell me a trading idea in plain English — " +
   "for example: \"buy Bitcoin when it dips well below its recent average and sell " +
   "when it climbs back.\" I'll ask a few questions, then build, test, and tweak it " +
-  "with you. Right now I can work with BTCUSDT (Bitcoin) and ES (S&P 500 futures).";
+  "with you.\n\n" +
+  "- Works on any market with saved data (pick it above the chart).\n" +
+  "- Every strategy I build gets a **live check**: its BUY / SELL / EXIT_LONG / EXIT_SHORT " +
+  "signals must land on the same candles live as in the backtest.\n" +
+  "- Ask me for the **TradingView (Pine Script)** version any time.";
 
 export default function SandboxChat({ symbol, timeframe, onBacktest, onStrategiesChanged }) {
   const [items, setItems] = useState([{ id: 0, role: "assistant", text: WELCOME }]);
@@ -96,7 +101,7 @@ export default function SandboxChat({ symbol, timeframe, onBacktest, onStrategie
       <div className="px-4 py-3 border-b border-line flex items-center gap-2">
         <span className="w-2 h-2 rounded-full bg-accent-cyan shadow-[0_0_8px_#22d3ee]" />
         <span className="text-sm font-medium">Strategy Builder</span>
-        <span className="text-xs text-muted ml-auto">Sonnet 4.6</span>
+        <span className="text-xs text-muted ml-auto">Claude Opus 5.5</span>
       </div>
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
@@ -156,9 +161,9 @@ function ChatItem({ item, onResolve, busy }) {
   if (item.role === "assistant") {
     return (
       <div className="flex justify-start">
-        <div className="max-w-[90%] rounded-2xl rounded-bl-sm bg-bg-elev/70 border border-line
-                        px-3.5 py-2 text-sm text-text whitespace-pre-wrap leading-relaxed">
-          {item.text || "…"}
+        <div className="max-w-[90%] min-w-0 rounded-2xl rounded-bl-sm bg-bg-elev/70 border border-line
+                        px-3.5 py-1 text-sm text-text leading-relaxed">
+          {item.text ? <Markdown source={item.text} /> : <div className="py-1">…</div>}
         </div>
       </div>
     );

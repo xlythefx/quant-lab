@@ -2,29 +2,45 @@ import { useEffect, useMemo, useState } from "react";
 import Navbar from "../components/Navbar.jsx";
 import TradingChart from "../components/TradingChart.jsx";
 import SandboxChat from "../components/sandbox/SandboxChat.jsx";
-import { getOHLCV } from "../services/api.js";
+import { getOHLCV, listDatasets } from "../services/api.js";
 import { tradesToMarkers } from "../services/chartMarkers.js";
 import { usePersistentState } from "../services/usePersistentState.js";
 import { fmtPct, fmtInt, fmtNum } from "../services/format.js";
 
-// Only the two markets the builder supports for now.
-const SYMBOL_TFS = {
-  BTCUSDT: ["1m", "15m", "1h"],
-  ES: ["15m", "1h"],
-};
-const SYMBOLS = Object.keys(SYMBOL_TFS);
+// Until the saved-data list loads (or if it fails), offer the old two markets.
+const FALLBACK_TFS = { BTCUSDT: ["1m", "15m", "1h"], ES: ["15m", "1h"] };
+const TF_ORDER = ["1m", "3m", "5m", "15m", "30m", "1h", "2h", "4h", "6h", "12h", "1d", "1w"];
+const tfRank = (tf) => (TF_ORDER.indexOf(tf) + 1) || 99;
+
+// {symbol: [timeframes]} for every saved dataset, any broker.
+function symbolTfs(datasets) {
+  const m = {};
+  for (const d of datasets || []) {
+    if (!d?.symbol || !d?.timeframe) continue;
+    (m[d.symbol] ||= new Set()).add(d.timeframe);
+  }
+  const out = {};
+  for (const s of Object.keys(m).sort()) out[s] = [...m[s]].sort((a, b) => tfRank(a) - tfRank(b));
+  return Object.keys(out).length ? out : FALLBACK_TFS;
+}
 
 export default function StrategySandbox() {
   const [symbol, setSymbol] = usePersistentState("ql.sandbox.symbol", "BTCUSDT");
   const [timeframe, setTimeframe] = usePersistentState("ql.sandbox.tf", "15m");
   const [candles, setCandles] = useState([]);
   const [result, setResult] = useState(null);   // latest backtest payload
+  const [symTfs, setSymTfs] = useState(FALLBACK_TFS);
 
-  const tfs = SYMBOL_TFS[symbol] || ["15m"];
+  useEffect(() => {
+    listDatasets().then((ds) => setSymTfs(symbolTfs(ds))).catch(() => {});
+  }, []);
+
+  const SYMBOLS = Object.keys(symTfs);
+  const tfs = symTfs[symbol] || ["15m"];
   // Keep timeframe valid for the selected symbol.
   useEffect(() => {
-    if (!tfs.includes(timeframe)) setTimeframe(tfs[0]);
-  }, [symbol]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!tfs.includes(timeframe)) setTimeframe(tfs.includes("15m") ? "15m" : tfs[0]);
+  }, [symbol, symTfs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Plain candles for the picked market until a backtest arrives.
   useEffect(() => {

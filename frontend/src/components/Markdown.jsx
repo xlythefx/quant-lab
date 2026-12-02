@@ -7,6 +7,7 @@
  * real React nodes (no dangerouslySetInnerHTML) so AI-generated text can't
  * inject markup. Styling uses the app's Tailwind theme tokens.
  */
+import { useState } from "react";
 
 // --- inline: **bold**, _italic_/*italic*, `code`, [text](url) ---------------
 function renderInline(text, keyPrefix = "i") {
@@ -46,6 +47,32 @@ function renderInline(text, keyPrefix = "i") {
   return nodes;
 }
 
+// A fenced code block with its language and a Copy button (e.g. a Pine script
+// the user pastes into TradingView).
+function CodeBlock({ lang, code }) {
+  const [copied, setCopied] = useState(false);
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  }
+  return (
+    <div className="my-3 rounded-lg border border-line bg-bg-deep/60 overflow-hidden">
+      <div className="flex items-center justify-between px-3 py-1 border-b border-line/60 text-[10px] uppercase tracking-wider text-muted">
+        <span>{lang || "code"}</span>
+        <button onClick={copy} className="hover:text-text normal-case tracking-normal text-[11px]">
+          {copied ? "✓ Copied" : "Copy"}
+        </button>
+      </div>
+      <pre className="p-3 overflow-x-auto text-xs font-mono text-text/90 whitespace-pre">{code}</pre>
+    </div>
+  );
+}
+
 function splitRow(line) {
   return line
     .replace(/^\||\|$/g, "")
@@ -64,15 +91,12 @@ export default function Markdown({ source = "", className = "" }) {
 
     // Fenced code block
     if (/^```/.test(line.trim())) {
+      const lang = line.trim().slice(3).trim();
       const buf = [];
       i++;
       while (i < lines.length && !/^```/.test(lines[i].trim())) buf.push(lines[i++]);
       i++; // skip closing fence
-      blocks.push(
-        <pre key={k++} className="my-3 p-3 rounded-lg border border-line bg-bg-deep/60 overflow-x-auto text-xs font-mono text-text/90 whitespace-pre">
-          {buf.join("\n")}
-        </pre>
-      );
+      blocks.push(<CodeBlock key={k++} lang={lang} code={buf.join("\n")} />);
       continue;
     }
 

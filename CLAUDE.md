@@ -480,6 +480,16 @@ Two systems exist; keep them straight:
 - Backtest: `backtest_engine.run(...)`. Optimize across rolling windows with `walkforward.py`.
 - Market Lab analyses are read-only, causal, and deliberately "honest" (in-sample edges flagged,
   t-tests vs baselines, no look-ahead) — mirror that tone when extending it.
+- **AI Strategy Builder** (Strategy Sandbox page, `services/strategy_builder.py`, Claude Opus 5.5).
+  Its instructions are the md files in `backend/skills/strategy-builder/` (behaviour, file
+  contract, the four live actions, a template, Pine rules), read on every message: edit those,
+  not the Python. Every create/edit runs the **live check** (`services/live_check.py`): it
+  replays `on_candle` the way `alerts_daemon` does (warm-up, forced flat, a restart through
+  JSON halfway) and must match `vectorized()` action for action. Only then is the strategy
+  "LIVE-READY". `check_strategy()` works on any registered strategy; on Dec 02, 2026 every
+  live one passed (VWMA Reversion LTC/RENDER, ANN v3, ICT Sandbox). The conversation is
+  append-only with thinking blocks replayed verbatim, so never put per-request text (like the
+  chart symbol) into `system` or vary `TOOLS`; the chart rides in the user turn.
 
 ## Validating a strategy (the gauntlet)
 
