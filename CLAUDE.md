@@ -208,7 +208,7 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 >   list, so none of them get it.
 > - The user picked the Sandbox file because it matches TradingView (commit `3469baf`). The plain
 >   `asia_range_breakout` is a different setup (08:00-16:00 sweep fade); don't use it for this.
-> - The TradingView ICT alerts DO trade Saturdays/Sundays (9 of 59 buys), while the Pine's
+> - The TradingView ICT alerts DO trade Saturdays/Sundays (9 of 58 buys), while the Pine's
 >   defaults have weekends off. Setting `trade_sat`/`trade_sun` true on the 10 rules would match
 >   the live alerts.
 > - Backup before: `/root/quantlab-backups/live_alerts.json.20261202-before-ict-dannel3`.
