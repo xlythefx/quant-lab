@@ -11,26 +11,26 @@ What's different from vwma_momentum (and WHY):
   2. Sustained-break confirmation (`confirm_bars`). Require price to hold beyond
      the VWMA for a few bars, not a one-bar poke. Practical analog of the research
      "skip a period" rule (avoid the short-term reversal right at the cross).
-  3. Volatility-targeted sizing (Barroso & Santa-Clara 2015, "Momentum has its
-     moments"). Size each bar by target_ATR% / current_ATR%, clamped — smaller
-     when volatile, bigger when calm, to hold roughly constant risk. Historically
-     raises Sharpe AND cuts the rare momentum crashes (Daniel & Moskowitz 2016).
-     Uses the engine's opt-in `risk_scale` column (same hook as vwma_reversion_pro).
-  4. Optional slow-trend regime filter (only trade with a slow EMA). Default OFF —
+  3. Optional slow-trend regime filter (only trade with a slow EMA). Default OFF —
      filters earn their place through the gauntlet, they are not bolted on by faith.
+
+NO volatility-targeted sizing (removed Dec 01, 2026). It used to scale each trade
+by target_ATR% / current_ATR%, but live trade size is owned by the webhook
+receiver (fixed lots) and QuantLab never sends a size — so it only ever changed
+the backtest, making it describe a scheme that can't be traded. Do not add a
+`risk_scale` column here.
 
 Long-only by default (crypto short-side pitfalls); shorts implementable via `sides`.
 Exit is the honest VWMA cross (close-based, feed-robust). Self-contained indicators.
 
 Engine contract: cond_long/cond_short (raw per-bar entries), bar_exit_long/short
-(per-bar VWMA-cross exits), risk_scale (per-bar size multiplier). The engine owns
-position state; this file emits stateless per-bar columns + display markers.
+(per-bar VWMA-cross exits). The engine owns position state; this file emits
+stateless per-bar columns + display markers.
 
 Research: Moskowitz, Ooi & Pedersen (2012) Time-Series Momentum; Hurst, Ooi &
-Pedersen (AQR) A Century of Evidence on Trend-Following; Barroso & Santa-Clara
-(2015); Daniel & Moskowitz (2016). Crypto intraday momentum is a weaker, more
-crowded claim than the monthly cross-asset canon — expect a modest edge and lean
-on vol-targeting + honest costs.
+Pedersen (AQR) A Century of Evidence on Trend-Following. Crypto intraday momentum
+is a weaker, more crowded claim than the monthly cross-asset canon — expect a
+modest edge and lean on honest costs.
 """
 from __future__ import annotations
 
@@ -64,16 +64,6 @@ def _rsi(close: pd.Series, length: int) -> pd.Series:
     return 100 - (100 / (1 + rs))
 
 
-def _atr(high: pd.Series, low: pd.Series, close: pd.Series, length: int) -> pd.Series:
-    prev_close = close.shift(1)
-    tr = pd.concat([
-        (high - low).abs(),
-        (high - prev_close).abs(),
-        (low - prev_close).abs(),
-    ], axis=1).max(axis=1)
-    return tr.ewm(alpha=1 / length, adjust=False).mean()
-
-
 class VwmaMomentumTrendStrategy(Strategy):
     PARAM_SCHEMA = [
         # ---- Trend core (defaults in wall-clock terms for 1h) ----
@@ -104,25 +94,12 @@ class VwmaMomentumTrendStrategy(Strategy):
                   description="Bars in the average volume that each bar's volume is compared against."),
         ParamSpec("vol_mult", ParamType.FLOAT, 1.2, min=0.5, max=5.0, step=0.05, group="Volume",
                   description="Bar volume must exceed its average × this number (volume filter on)."),
-        # ---- Volatility-targeted sizing (the research edge, default ON) ----
-        ParamSpec("use_vol_target", ParamType.BOOL, True, group="Vol Targeting",
-                  description="Scale each entry by target_ATR% / current_ATR% (clamped) — "
-                              "smaller when volatile, bigger when calm. Barroso & Santa-Clara."),
-        ParamSpec("atr_length", ParamType.INT, 14, min=5, max=100, step=1, group="Vol Targeting",
-                  description="Bars used to measure ATR (the average high-to-low range of a bar) for "
-                              "volatility-targeted sizing."),
-        ParamSpec("vol_target_pct", ParamType.FLOAT, 1.0, min=0.1, max=10.0, step=0.1, group="Vol Targeting",
-                  description="Target per-bar ATR as % of price. Position size aims to keep this constant."),
-        ParamSpec("vol_scale_min", ParamType.FLOAT, 0.25, min=0.05, max=1.0, step=0.05, group="Vol Targeting",
-                  description="Smallest size multiplier vol targeting may use (0.25 = a quarter of Risk%)."),
-        ParamSpec("vol_scale_max", ParamType.FLOAT, 3.0, min=1.0, max=10.0, step=0.5, group="Vol Targeting",
-                  description="Largest size multiplier vol targeting may use (3 = three times Risk%)."),
         # ---- Direction (default LONG only) ----
         ParamSpec("sides", ParamType.SIDES, {"long": True, "short": False}, group="Direction",
                   description="Which directions may trade: tick Long and/or Short. Long only by default."),
         # ---- Sizing ----
         ParamSpec("risk_pct", ParamType.FLOAT, 3.0, min=0.1, max=100.0, step=0.1, group="Risk",
-                  description="Crypto/spot base sizing: notional = equity × risk_pct × vol_scale ÷ price."),
+                  description="Crypto/spot sizing: notional = equity × risk_pct ÷ price."),
         ParamSpec("contracts", ParamType.INT, 1, min=1, max=100, step=1, group="Risk",
                   description="Futures sizing: contracts (risk_pct inert on futures)."),
         ParamSpec("pyramiding", ParamType.INT, 1, min=1, max=20, step=1, group="Risk",
@@ -134,22 +111,18 @@ class VwmaMomentumTrendStrategy(Strategy):
         id="vwma_momentum_trend",
         name="VWMA Momentum (Trend)",
         description=("Longer-timeframe (1h/4h) trend-following VWMA momentum with "
-                     "volatility-targeted sizing (Barroso & Santa-Clara), sustained-break "
-                     "confirmation, and an optional slow-trend filter. Long-only default. "
-                     "Exit on the VWMA cross."),
+                     "sustained-break confirmation and an optional slow-trend filter. "
+                     "Long-only default. Exit on the VWMA cross."),
         schema=PARAM_SCHEMA,
         guide=(
             "A slower trend-follower built for 1h/4h charts: rides multi-day moves above a rising VWMA "
-            "(a moving average where high-volume bars count more; 120 bars ≈ 5 days on 1h) and sizes trades "
-            "by how jumpy the market is.\n\n"
+            "(a moving average where high-volume bars count more; 120 bars ≈ 5 days on 1h).\n\n"
             "- Buys (long) when: the last 2 closes are above the VWMA (a held break, not a one-bar poke) "
             "and the VWMA is rising.\n"
             "- Sells short when: off by default (long only).\n"
             "- Closes the trade when: price closes below the VWMA while the VWMA is falling.\n"
             "- Stop loss: none.\n\n"
-            "Good to know: size = Risk% × (1% ÷ ATR as % of price), kept between 0.25× and 3×, so smaller "
-            "when bars swing wildly (ATR = average bar range, 14 bars). Backtest-only; not applied to "
-            "futures. Trend-EMA, RSI and volume filters start off."
+            "Good to know: every trade is the same Risk% size. Trend-EMA, RSI and volume filters start off."
         ),
     )
 
@@ -165,13 +138,10 @@ class VwmaMomentumTrendStrategy(Strategy):
         out = df.copy()
         n = len(out)
         close = out["close"].astype(float)
-        high = out["high"].astype(float)
-        low = out["low"].astype(float)
         vol = out["volume"].astype(float) if "volume" in out.columns else pd.Series(1.0, index=out.index)
 
         vwma = _vwma(close, vol, int(p["vwma_length"]))
         slope = vwma - vwma.shift(1)
-        atr = _atr(high, low, close, int(p["atr_length"]))
 
         # Filters (each a pass-through when its toggle is off).
         if bool(p["use_trend_filter"]):
@@ -221,17 +191,8 @@ class VwmaMomentumTrendStrategy(Strategy):
         exit_long_cond = (close < vwma) & (slope < 0)
         exit_short_cond = (close > vwma) & (slope > 0)
 
-        # Volatility-targeted size multiplier (per bar) — the research edge.
-        if bool(p["use_vol_target"]):
-            atr_pct = (atr / close.replace(0, np.nan)) * 100.0
-            scale = float(p["vol_target_pct"]) / atr_pct.replace(0, np.nan)
-            scale = scale.clip(lower=float(p["vol_scale_min"]), upper=float(p["vol_scale_max"])).fillna(1.0)
-            risk_scale = scale.to_numpy()
-        else:
-            risk_scale = np.ones(n)
-
         # ---- Display-only sim: entry/exit markers for the chart. Single-position;
-        # the real P&L comes from the engine reading cond_/bar_exit_/risk_scale.
+        # the real P&L comes from the engine reading cond_/bar_exit_.
         lc = long_cond.fillna(False).to_numpy()
         sc = short_cond.fillna(False).to_numpy()
         xl = exit_long_cond.fillna(False).to_numpy()
@@ -262,7 +223,6 @@ class VwmaMomentumTrendStrategy(Strategy):
         out["cond_short"] = short_cond.fillna(False).astype(bool)
         out["bar_exit_long"] = exit_long_cond.fillna(False).astype(bool)
         out["bar_exit_short"] = exit_short_cond.fillna(False).astype(bool)
-        out["risk_scale"] = risk_scale
         # Overlays.
         out["vwma"] = vwma
         out["trend_ema_disp"] = trend_ema
@@ -272,7 +232,7 @@ class VwmaMomentumTrendStrategy(Strategy):
     def _need(self) -> int:
         """Longest indicator lookback in use (on_candle keeps 4x this many bars)."""
         p = self.p
-        return max(int(p["vwma_length"]), int(p["atr_length"]),
+        return max(int(p["vwma_length"]),
                    int(p["trend_ema_length"]) if bool(p["use_trend_filter"]) else 0,
                    int(p["rsi_length"]) if bool(p["use_rsi_filter"]) else 0,
                    int(p["vol_length"]) if bool(p["use_volume_filter"]) else 0)
@@ -281,10 +241,9 @@ class VwmaMomentumTrendStrategy(Strategy):
         return self._need() * 4
 
     def on_candle(self, candle: dict, state: dict) -> Optional[Signal]:
-        """Live mirror. NOTE: volatility-targeted SIZING is a backtest hook
-        (risk_scale); live position size is set by the webhook receiver, so the
-        live path only mirrors the ENTRY/EXIT timing here. See CLAUDE.md live-vs-
-        backtest parity note (single-position; pyramiding>1 diverges)."""
+        """Live mirror of the ENTRY/EXIT timing (live position size is set by the
+        webhook receiver). See CLAUDE.md live-vs-backtest parity note
+        (single-position; pyramiding>1 diverges)."""
         if not bool(candle.get("isClosed", False)):
             return None
         p = self.p
