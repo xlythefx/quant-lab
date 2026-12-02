@@ -193,6 +193,26 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 >   to other strategies. The user wants Dima's master NOT to trade V3.
 > - A test BUY on BTCUSDT was sent at 09:48:58 UTC, Signal Log id 8328 on 182. It was kept
 >   on purpose.
+>
+> **ICT Asia Sandbox → Nexa staging MAIN feed, for Dannel 3 (added Dec 02, 2026, RUNNING
+> since 12:39 UTC).** Ten rules, `ICT Asia Sandbox {SYM} 15m - Nexa Main`, on the 10 coins the
+> TradingView ICT alert (`ict-asia`) trades: COTI, EGLD, KAVA, ALGO, ASR, ATOM, BAT, INJ, IOTA,
+> IOTX. Each is `asia_range_breakout_sandbox` with the defaults (params `{}`, so they follow the
+> code defaults = the user's Pine: long only, weekends off), 20x like the TradingView alerts,
+> account `live`, alias **`ICT Asia - QuantLab`**. They post to
+> `https://api.nexastaging.com/binance_webhook`; the secret came from the ANN V3 BTC rule via
+> `secret_source`. That makes **29 rules**.
+> - Only **Dannel3** takes it: its Strategy Routing list is just `ICT Asia - QuantLab` (its old
+>   list, ict-asia + VWAP-Deviation + VWMA-Reversion, is saved in
+>   `/root/dannel3-rules-before-20261202.tsv` on 182). Every other main-feed account has its own
+>   list, so none of them get it.
+> - The user picked the Sandbox file because it matches TradingView (commit `3469baf`). The plain
+>   `asia_range_breakout` is a different setup (08:00-16:00 sweep fade); don't use it for this.
+> - The TradingView ICT alerts DO trade Saturdays/Sundays (9 of 59 buys), while the Pine's
+>   defaults have weekends off. Setting `trade_sat`/`trade_sun` true on the 10 rules would match
+>   the live alerts.
+> - Backup before: `/root/quantlab-backups/live_alerts.json.20261202-before-ict-dannel3`.
+>   Undo = delete the 10 rules and put Dannel 3's old list back on Strategy Routing.
 
 - **Prod only: ubuntu-prod 191.218.162.171 → `lab.nexafamily.com`** (nginx basic auth,
   unit `quantlab.service`, port 6173). It is **NOT on staging 182** — no unit, no folder, no
