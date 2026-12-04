@@ -7,7 +7,8 @@ jobs/threads/sockets). See services/market_lab.py for the math.
 POST /api/marketlab/regime      — regime classification + forward-return / transition stats
 POST /api/marketlab/regime-studio — Up/Down/Sideways detector vs a hindsight answer key, scored
      on a tune / check split (holdout locked); GET …/regime-studio/catalog lists the sliders
-     (see services/regime_studio.py)
+     (see services/regime_studio.py); …/trade-it, …/coin-flip, …/live-check, …/scorecard (Parts 2–3);
+     …/coach = the AI coach, an SSE chat (Part 4, services/regime_coach.py)
 POST /api/marketlab/volatility  — realized vol, clustering, EWMA/persistence forecast + skill
 POST /api/marketlab/statistics  — day/hour (UTC) returns, autocorrelation, distribution, streaks
 POST /api/marketlab/weekday-windows — 7×7 entry-day → exit-day grid (Weekday Swing V2 fills), IS/OOS
@@ -23,11 +24,13 @@ POST /api/marketlab/drift-check — does a coin's drift away from an anchor (BTC
     params?: { ...module-specific overrides... }
   }
 """
+import json
 import logging
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request, stream_with_context
 
 from services import market_lab
 from services import regime_studio
+from services import regime_coach
 from services import pair_check as pair_check_svc
 from services import drift_check as drift_svc
 from utils.validators import validate_symbol, validate_timeframe, ValidationError
@@ -108,6 +111,33 @@ def regime_studio_coin_flip():
 def regime_studio_live_check():
     """regime_trend's live part vs its backtest part, candle by candle, with these settings."""
     return _run(regime_studio.live_check_run, "regime_studio_live_check")
+
+
+@market_lab_bp.post("/regime-studio/scorecard")
+def regime_studio_scorecard():
+    """One scorecard cell (this coin + timeframe): quick trades vs 20 shuffled copies on
+    Tune and Check, before costs. The page calls it once per cell."""
+    return _run(regime_studio.scorecard_cell, "regime_studio_scorecard")
+
+
+@market_lab_bp.post("/regime-studio/coach")
+def regime_studio_coach():
+    """The Studio's AI coach (Part 4): SSE chat, Tune-period tools only
+    (see services/regime_coach.py). body: {messages, user_input, symbol, timeframe,
+    method, knobs, answer, check_start, trials}."""
+    body = request.get_json(silent=True) or {}
+
+    def gen():
+        try:
+            yield from regime_coach.stream_chat(body)
+        except Exception as e:  # last-ditch — surface as an SSE error frame
+            log.exception("regime coach stream crashed")
+            yield f"event: error\ndata: {json.dumps({'message': str(e)})}\n\n"
+
+    resp = Response(stream_with_context(gen()), mimetype="text/event-stream")
+    resp.headers["Cache-Control"] = "no-cache"
+    resp.headers["X-Accel-Buffering"] = "no"   # don't let nginx buffer the stream
+    return resp
 
 
 @market_lab_bp.post("/regime-hmm")

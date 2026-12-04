@@ -90,7 +90,9 @@ def test_turning_points_falling_start():
 @pytest.fixture
 def fake_data(monkeypatch):
     holder = {}
-    monkeypatch.setattr(rs.market_data, "load_parquet", lambda s, tf: holder["df"].copy())
+    monkeypatch.setattr(rs.market_data, "load_parquet", lambda s, tf, broker=None: holder["df"].copy())
+    monkeypatch.setattr(rs.market_data, "list_datasets", lambda: [])
+    monkeypatch.setattr(rs.market_data, "broker_for", lambda s, tf: "fake")
     return holder
 
 
@@ -220,3 +222,48 @@ def test_trade_stats_units():
     assert s["profit_factor"] == pytest.approx(4.0)
     fees = rs._trade_stats(np.array([1.0]), np.array([1.0]), fee_side_pct=0.1)
     assert fees["after_fees_pct"] == pytest.approx(0.8)
+
+
+# --------------------------------------------------------------------------- #
+# Part 3 — scorecard
+# --------------------------------------------------------------------------- #
+def test_quick_estimate_equals_the_engine():
+    # The scorecard's quick trade sums must be the real engine's trades (no costs).
+    from services import portfolio_runner
+    from services.portfolio_runner import StrategySpec
+    df = _random_walk(n=3000, seed=12)
+    for method in tr.METHODS:
+        sp = {"method": method, "sides": {"long": True, "short": True}}
+        pres = portfolio_runner.run_portfolio(
+            [StrategySpec("regime_trend", "FAKE", "1h", sp, 1, "fake")], df_by_spec={0: df},
+            risk_overrides={"fee_pct": 0.0, "fee_flat": 0.0, "slippage_bps": 0.0},
+            with_chart_data=False, per_strategy_only=True)
+        trades = pres["per_strategy"]["regime_trend"]["trades"]
+        det, warm, _ = tr.detect(df, method)
+        q = rs._quick_trade_sums(df.open.to_numpy(float), df.close.to_numpy(float), det, warm, warm, len(df))
+        assert q["both"]["n"] == len(trades), method
+        assert q["both"]["sum_pct"] == pytest.approx(sum(t["pnl_pct"] for t in trades), abs=1e-6), method
+
+
+def test_scorecard_cell(fake_data):
+    df = _random_walk(n=6000, seed=13)
+    fake_data["df"] = df
+    r = rs.scorecard_cell("FAKE", "1h", None, None, {
+        "method": "breakout", "runs": 5,
+        "check_start": int(df.time[4000]), "holdout_start": int(df.time[5500])})
+    for period in ("tune", "check"):
+        p = r[period]
+        assert not p.get("too_few")
+        assert p["both"]["n"] == p["long"]["n"] + p["short"]["n"]
+        assert 0 <= p["long"]["beats"] <= p["long"]["runs"] == 5
+    # nothing reaches the holdout
+    assert r["check"]["end_time"] < int(df.time[5500])
+    assert r["tune"]["end_time"] < int(df.time[4000])
+
+
+def test_longest_file_wins(monkeypatch):
+    monkeypatch.setattr(rs.market_data, "list_datasets", lambda: [
+        {"symbol": "X", "timeframe": "1h", "broker": "binance", "rows": 17520, "last_time": 2},
+        {"symbol": "X", "timeframe": "1h", "broker": "binance_from15m", "rows": 80702, "last_time": 1},
+        {"symbol": "X", "timeframe": "4h", "broker": "binance", "rows": 99999, "last_time": 1}])
+    assert rs.best_broker("X", "1h") == "binance_from15m"

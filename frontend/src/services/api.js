@@ -429,6 +429,12 @@ export async function marketLabRegimeStudioLiveCheck({ symbol, timeframe, params
   return data;
 }
 
+/** Regime Studio scorecard: one coin + timeframe cell (quick trades vs 20 shuffles, Tune and Check). */
+export async function marketLabRegimeStudioScorecard({ symbol, timeframe, params }) {
+  const { data } = await api.post("/api/marketlab/regime-studio/scorecard", { symbol, timeframe, params });
+  return data;
+}
+
 /** Causal Gaussian-HMM regime classification (same response shape as marketLabRegime).
  *  The HMM re-fits across history, so a cold run can take a while — allow up to 5 min. */
 export async function marketLabRegimeHmm({ symbol, timeframe, start_time, end_time, params }) {
@@ -611,10 +617,23 @@ export async function aiSuggestWalkForward(meta) {
  * Returns an AbortController so the caller can cancel.
  */
 export function streamStrategyBuilder(payload, handlers = {}) {
+  return _streamSse("/api/strategy-builder/chat", payload, handlers);
+}
+
+/**
+ * Stream one Regime Studio coach turn (Market Lab, Part 4). Same events as the
+ * strategy builder: onToken, onToolRan({name, summary, tried}), onProposal({method,
+ * knobs, reason}), onState, onDone, onError, onClose. Returns an AbortController.
+ */
+export function streamRegimeCoach(payload, handlers = {}) {
+  return _streamSse("/api/marketlab/regime-studio/coach", payload, handlers);
+}
+
+function _streamSse(path, payload, handlers) {
   const controller = new AbortController();
   (async () => {
     try {
-      const res = await fetch(`${baseURL}/api/strategy-builder/chat`, {
+      const res = await fetch(`${baseURL}${path}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload),

@@ -9,6 +9,8 @@ import {
 } from "../../services/api.js";
 import { fmtNum, fmtInt, fmtPct, fmtDateLong, fmtDateStr } from "../../services/format.js";
 import RegimeStudioChart, { STUDIO_COLORS, STUDIO_LABELS } from "./RegimeStudioChart.jsx";
+import RegimeStudioScorecard, { luckPct } from "./RegimeStudioScorecard.jsx";
+import RegimeStudioCoach from "./RegimeStudioCoach.jsx";
 
 /**
  * Regime Studio (Market Lab) — color candles Up / Down / Sideways with a causal
@@ -47,6 +49,7 @@ export default function RegimeStudioTab({
   const [mode, setMode] = usePersistentState("ql.mlab.studio.mode", "background");
   const [reveals, setReveals] = usePersistentState("ql.mlab.studio.reveals", {});
   const [revealedFor, setRevealedFor] = useState(null);
+  const [coachOpen, setCoachOpen] = usePersistentState("ql.mlab.studio.coach", false);
   const [fwd, setFwd] = usePersistentState("ql.mlab.studio.fwd", 24);
   const [markerSide, setMarkerSide] = usePersistentState("ql.mlab.studio.markers", "both");
   // Part 2 results, each stamped with the settings it was run on (stale = different now)
@@ -73,9 +76,17 @@ export default function RegimeStudioTab({
   const setKnob = (k, v) => setKnobsBy({ ...knobsBy, [method]: { ...knobs, [k]: v } });
   const setAnswer = (k, v) => setAnswerSaved({ ...answer, [k]: v });
 
+  // The studio always uses the saved file with the most candles (e.g. the 1h built
+  // from 15m since 2017, not a 2-year 1h download). The backend picks the same one.
+  const ds = useMemo(() => {
+    const rows = (datasets || []).filter((d) => d.symbol === symbol && d.timeframe === timeframe);
+    rows.sort((a, b) => (b.rows || 0) - (a.rows || 0) || (b.last_time || 0) - (a.last_time || 0));
+    return rows[0] || currentDataset;
+  }, [datasets, symbol, timeframe, currentDataset]);
+
   // Dates on screen. Default: the last year of the Tune period.
-  const firstIso = currentDataset?.first_time ? epochToIso(currentDataset.first_time) : "";
-  const lastIso = currentDataset?.last_time ? epochToIso(currentDataset.last_time) : "";
+  const firstIso = ds?.first_time ? epochToIso(ds.first_time) : "";
+  const lastIso = ds?.last_time ? epochToIso(ds.last_time) : "";
   const defaultView = useMemo(() => {
     const ce = isoToEpoch(split.check);
     let start = epochToIso(ce - 365 * DAY);
@@ -96,7 +107,7 @@ export default function RegimeStudioTab({
 
   // ---- fetch (debounced; newest request wins; candles only when the view changes) ----
   useEffect(() => {
-    if (!catalog || !symbol || !currentDataset || !spec) return;
+    if (!catalog || !symbol || !ds || !spec) return;
     const id = ++reqId.current;
     const candleKey = `${symbol}|${timeframe}|${viewRange.start}|${viewRange.end}`;
     const t = setTimeout(async () => {
@@ -129,7 +140,7 @@ export default function RegimeStudioTab({
     }, 300);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalog, symbol, timeframe, currentDataset, method, settingsSig, viewRange.start, viewRange.end, fwd]);
+  }, [catalog, symbol, timeframe, ds, method, settingsSig, viewRange.start, viewRange.end, fwd]);
 
   const meta = res?.meta;
   const masks = useMemo(() => {
@@ -211,7 +222,8 @@ export default function RegimeStudioTab({
   }, [tradeFresh, tradeRes, candles, markerSide, checkRevealed, split.check, split.holdout]);
 
   return (
-    <div className="space-y-4">
+    <div className={coachOpen ? "grid xl:grid-cols-[minmax(0,1fr)_400px] gap-4 items-start" : ""}>
+    <div className="space-y-4 min-w-0">
       {/* ---- setup bar ---- */}
       <section className="rounded-xl border border-line bg-bg-panel/60 p-4 space-y-2">
         <div className="flex flex-wrap items-end gap-4">
@@ -228,6 +240,11 @@ export default function RegimeStudioTab({
             ))}
           </div>
           <span className="text-xs text-muted ml-auto">{loading ? "updating…" : ""}</span>
+          <button onClick={() => setCoachOpen(!coachOpen)}
+            className={`px-3 py-1.5 text-xs rounded-md border ${coachOpen
+              ? "border-accent-blue bg-accent-blue/20 text-text" : "border-line text-muted hover:text-text hover:border-accent-blue"}`}>
+            {coachOpen ? "Hide AI coach" : "AI coach"}
+          </button>
         </div>
         <p className="text-[11px] text-muted">
           How to use it: <b className="text-text">1.</b> Shape the <b className="text-text">answer key</b> by eye until
@@ -264,6 +281,7 @@ export default function RegimeStudioTab({
             {meta && (
               <span className="text-[11px] text-muted ml-auto">
                 {fmtInt(meta.view.bars)} candles · {fmtDateLong(meta.view.start_time)} – {fmtDateLong(meta.view.end_time)}
+                {meta.broker ? ` · file: ${meta.broker}` : ""}
               </span>
             )}
           </div>
@@ -399,6 +417,20 @@ export default function RegimeStudioTab({
       {res && (
         <FlipPanel results={flipRes} sig={settingsSig} busy={busy} onRun={runFlip} checkRevealed={checkRevealed} />
       )}
+
+      {catalog && (
+        <RegimeStudioScorecard symbols={symbols} datasets={datasets} method={method} knobs={knobs} split={split}
+          onOpen={(c, tf) => { setSymbol(c); setTimeframe(tf); window.scrollTo({ top: 0, behavior: "smooth" }); }} />
+      )}
+    </div>
+
+    {coachOpen && (
+      <div className="xl:sticky xl:top-4 h-[calc(100vh-2rem)] min-h-[520px]">
+        <RegimeStudioCoach catalog={catalog} onClose={() => setCoachOpen(false)}
+          context={{ symbol, timeframe, method, knobs, answer, check_start: isoToEpoch(split.check) }}
+          onApply={(m, k) => { setMethod(m); setKnobsBy({ ...knobsBy, [m]: k }); }} />
+      </div>
+    )}
     </div>
   );
 }
@@ -645,11 +677,15 @@ function pick(obj, path) {
 }
 
 function flipVerdict(s, money) {
-  // "Beats at least 19 of 20" ≈ the usual 5% bar for "not luck".
+  // With 20 shuffles, a coin with no real trends beats all 20 about 1 time in 21 (≈ 5%),
+  // and 19 or more about 2 times in 21 (≈ 10%).
   if (!s) return null;
-  const share = s.real_beats / s.runs;
-  if (share >= 0.95) return [money ? "profit" : "text", `Higher than ${fmtInt(s.real_beats)} of ${fmtInt(s.runs)} shuffled coins.`];
-  if (share <= 0.05) return [money ? "loss" : "text", `Lower than ${fmtInt(s.runs - s.real_beats)} of ${fmtInt(s.runs)} shuffled coins.`];
+  if (s.fake_min === s.fake_max && s.real === s.fake_min) return ["muted", "Same as every shuffled coin."];
+  const up = luckPct(s.real_beats, s.runs);
+  const down = luckPct(s.runs - s.real_beats, s.runs);
+  if (up <= 5) return [money ? "profit" : "text", `Higher than all ${fmtInt(s.runs)} shuffled coins (chance by luck ≈ ${fmtNum(up)}%).`];
+  if (down <= 5) return [money ? "loss" : "text", `Lower than all ${fmtInt(s.runs)} shuffled coins.`];
+  if (up <= 10) return ["warn", `Higher than ${fmtInt(s.real_beats)} of ${fmtInt(s.runs)} (chance by luck ≈ ${fmtNum(up)}%): borderline.`];
   return ["muted", `Inside the shuffled range (higher than ${fmtInt(s.real_beats)} of ${fmtInt(s.runs)})${money ? ": no better than luck." : "."}`];
 }
 
@@ -678,7 +714,7 @@ function RangeBar({ s, unit }) {
 }
 
 function FlipResult({ data, stale }) {
-  const vcls = { profit: "text-profit", loss: "text-loss", muted: "text-muted", text: "text-text" };
+  const vcls = { profit: "text-profit", loss: "text-loss", muted: "text-muted", text: "text-text", warn: "text-amber-400" };
   return (
     <div className={`space-y-3 ${stale ? "opacity-50" : ""}`}>
       <div className="text-[11px] text-muted">

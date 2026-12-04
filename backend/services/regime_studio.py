@@ -33,6 +33,15 @@ Part 2 (same rules: Tune always, Check only once revealed in the UI, Holdout nev
      quick trade count on 20 shuffled copies. Real must clearly beat the fakes.
   6. DOES IT PREDICT?: average move over the next N candles after each color,
      vs after any candle, with a noise band.
+
+Part 3:
+  7. SCORECARD: the same settings on many coins x timeframes, one cell per request.
+     Each cell = the quick trade estimate (equals the engine, see the tests) vs 20
+     shuffled copies, for Tune and Check (the UI hides Check until revealed).
+
+Data: always the saved file with the MOST candles for that coin + timeframe. A 1h
+built from 15m (since 2017) beats a 2-year 1h download; the short one left the Tune
+period with a few months (found Dec 04, 2026).
 """
 from __future__ import annotations
 
@@ -64,6 +73,23 @@ ANSWER_KNOBS = [
      "help": "A swing that travels at least this many typical candle moves is a trend (Up or Down). "
              "Shorter swings are Sideways. Set it below the swing size and nothing is Sideways."},
 ]
+
+
+def best_broker(symbol: str, timeframe: str) -> str | None:
+    """The broker folder holding the saved file with the most candles for this coin +
+    timeframe (ties: the one that runs later)."""
+    rows = [d for d in market_data.list_datasets()
+            if d.get("symbol") == symbol and d.get("timeframe") == timeframe]
+    if not rows:
+        return market_data.broker_for(symbol, timeframe)
+    return max(rows, key=lambda d: (d.get("rows") or 0, d.get("last_time") or 0))["broker"]
+
+
+def _load(symbol: str, timeframe: str) -> tuple[pd.DataFrame, str]:
+    broker = best_broker(symbol, timeframe)
+    if broker is None:
+        raise FileNotFoundError(f"No saved data for {symbol} {timeframe}.")
+    return market_data.load_parquet(symbol, timeframe, broker).reset_index(drop=True), broker
 
 
 def catalog() -> dict:
@@ -263,7 +289,7 @@ def studio(symbol, timeframe, start, end, params=None) -> dict:
     if check_start >= holdout_start:
         raise ValueError("The check period must start before the holdout.")
 
-    df = market_data.load_parquet(symbol, timeframe).reset_index(drop=True)
+    df, broker = _load(symbol, timeframe)
     n = len(df)
     if n < tr.VOL_WINDOW * 2:
         raise ValueError(f"Only {n} candles of {symbol} {timeframe}; need at least {tr.VOL_WINDOW * 2}.")
@@ -312,7 +338,7 @@ def studio(symbol, timeframe, start, end, params=None) -> dict:
 
     result = {
         "meta": {
-            "symbol": symbol, "timeframe": timeframe, "bars": n,
+            "symbol": symbol, "timeframe": timeframe, "broker": broker, "bars": n,
             "first_time": int(times[0]), "last_time": int(times[-1]),
             "bar_seconds": bar_sec,
             "method": method, "knobs": knobs, "answer": ap,
@@ -418,9 +444,7 @@ def trade_it(symbol, timeframe, start, end, params=None) -> dict:
     check_start = int(params.get("check_start") or DEFAULT_CHECK_START)
     holdout_start = int(params.get("holdout_start") or DEFAULT_HOLDOUT_START)
     sp = strategy_params(params)
-    broker = market_data.broker_for(symbol, timeframe)
-    if broker is None:
-        raise FileNotFoundError(f"No dataset for {symbol} {timeframe}.")
+    df, broker = _load(symbol, timeframe)
     pres = portfolio_runner.run_portfolio(
         [StrategySpec("regime_trend", symbol, timeframe, sp, 1, broker)],
         end_time=holdout_start - 1, with_chart_data=False, per_strategy_only=True)
@@ -434,7 +458,6 @@ def trade_it(symbol, timeframe, start, end, params=None) -> dict:
     pct = np.array([t["pnl_pct"] for t in trades], dtype=float)
     hours = (xt - et) / 3600.0 if trades else np.zeros(0)
 
-    df = market_data.load_parquet(symbol, timeframe, broker)
     times = df["time"].to_numpy(dtype=np.int64)
     close = df["close"].to_numpy(dtype=float)
     warm = tr.warmup_bars(sp["method"], sp)
@@ -501,15 +524,17 @@ def _quick_trade_sums(open_: np.ndarray, close: np.ndarray, det: np.ndarray, war
         if "short" in sides:
             tgt[det[:b] == DOWN] = -1
         tgt[:warm] = 0
-        total, n = 0.0, 0
+        total, growth, n = 0.0, 1.0, 0
         for s, e, val in _runs(tgt):
             if val == 0 or s < a or s + 1 >= b:
                 continue
             entry = open_[s + 1]
             exit_ = open_[e + 1] if e + 1 < b else close[b - 1]
-            total += val * (exit_ / entry - 1.0) * 100.0
+            r = val * (exit_ / entry - 1.0)
+            total += r * 100.0
+            growth *= 1.0 + r
             n += 1
-        out[v] = {"sum_pct": _safe(total), "n": n}
+        out[v] = {"sum_pct": _safe(total), "growth_pct": _safe((growth - 1.0) * 100.0), "n": n}
     return out
 
 
@@ -541,13 +566,19 @@ def coin_flip(symbol, timeframe, start, end, params=None) -> dict:
     period = params.get("period") or "tune"
     runs = int(min(max(int(params.get("runs") or FAKE_RUNS), 5), 50))
 
-    df = market_data.load_parquet(symbol, timeframe).reset_index(drop=True)
+    df, _ = _load(symbol, timeframe)
     times = df["time"].to_numpy(np.int64)
     b1 = int(np.searchsorted(times, check_start))
     b2 = int(np.searchsorted(times, holdout_start))
     a, b = (0, b1) if period == "tune" else (b1, b2)
+    return {"period": period, **flip_frame(df, a, b, method, knobs, ap, runs)}
+
+
+def flip_frame(df: pd.DataFrame, a: int, b: int, method: str, knobs: dict, ap: dict, runs: int) -> dict:
+    """The coin-flip test on candles [a, b) of `df` (only df[:b] is ever read)."""
+    times = df["time"].to_numpy(np.int64)
     if b - a < tr.VOL_WINDOW * 3:
-        raise ValueError(f"Too few candles in the {period} period for this test.")
+        raise ValueError("Too few candles in this period for the coin-flip test.")
 
     real = _one_world(df.iloc[:b].reset_index(drop=True), a, b, method, knobs, ap)
     fakes = [_one_world(_shuffled(df, a, b, seed), a, b, method, knobs, ap) for seed in range(runs)]
@@ -561,7 +592,7 @@ def coin_flip(symbol, timeframe, start, end, params=None) -> dict:
                 "fake_max": _safe(float(vals.max())), "real_beats": int(np.sum(r > vals)), "runs": int(vals.size)}
 
     return {
-        "period": period, "runs": runs,
+        "runs": runs,
         # first candle actually tested (the detector's warm-up comes off the Tune start)
         "start_time": int(times[min(max(a, tr.warmup_bars(method, knobs)), b - 1)]), "end_time": int(times[b - 1]),
         "trend_share": _summary(lambda w: w["trend_share_pct"]),
@@ -587,3 +618,93 @@ def live_check_run(symbol, timeframe, start, end, params=None) -> dict:
         f"starts with {LIVE_HISTORY:,}. Its first signals after a fresh start may differ."
         if need > LIVE_HISTORY else "")
     return res
+
+
+# --------------------------------------------------------------------------- #
+# Part 4 — what the AI coach may see about one setting
+# --------------------------------------------------------------------------- #
+def tune_eval(df: pd.DataFrame, method: str, knobs: dict | None, ap: dict, fwd: int = DEFAULT_FWD,
+              with_predict: bool = True) -> dict:
+    """Description score, quick trades (before costs) vs holding, and "does it predict?"
+    for one setting on `df`. The coach passes ONLY Tune-period candles here, so Check
+    and Holdout prices can't reach it."""
+    n = len(df)
+    if n < tr.VOL_WINDOW * 3:
+        raise ValueError(f"Only {n} candles before the check period; too few to score.")
+    times = df["time"].to_numpy(np.int64)
+    close = df["close"].to_numpy(float)
+    bar_sec = float(np.median(np.diff(times)))
+    det, warm, k = tr.detect(df, method, knobs)
+    ans = answer_key(close, ap["swing"], ap["trend"], tr.normal_move(close))
+    s = _scores(det, ans, warm, n, bar_sec, times)
+    q = _quick_trade_sums(df["open"].to_numpy(float), close, det, warm, warm, n)
+    out = {
+        "knobs": k, "start_time": int(times[min(warm, n - 1)]), "end_time": int(times[-1]),
+        "candles": int(n - warm), "scores": s, "trades": q,
+        "hold_pct": _safe((close[-1] / close[warm] - 1.0) * 100.0) if warm < n - 1 else None,
+    }
+    if with_predict:
+        out["predict"] = _predict(det, close, warm, n, fwd)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Part 3 — Scorecard (one coin + timeframe per request)
+# --------------------------------------------------------------------------- #
+SCORECARD_HISTORY = 5000     # real candles kept before the Check period (indicators settle)
+
+
+def _period_vs_fakes(df: pd.DataFrame, a: int, b: int, method: str, knobs: dict, runs: int) -> dict:
+    """Quick trades on candles [a, b) of the real coin vs `runs` shuffled copies of
+    [a, b). Candles before `a` are the real history the detector warms up on."""
+    sub = df.iloc[:b].reset_index(drop=True)
+    det, warm, _ = tr.detect(sub, method, knobs)
+    lo = max(a, warm)
+    times = sub["time"].to_numpy(np.int64)
+    if b - lo < tr.VOL_WINDOW * 3:
+        return {"too_few": True, "bars": int(max(0, b - lo))}
+    o, c = sub["open"].to_numpy(float), sub["close"].to_numpy(float)
+    real = _quick_trade_sums(o, c, det, warm, lo, b)
+    fakes = []
+    for seed in range(runs):
+        f = _shuffled(sub, a, b, seed)
+        fd, fw, _ = tr.detect(f, method, knobs)
+        fakes.append(_quick_trade_sums(f["open"].to_numpy(float), f["close"].to_numpy(float), fd, fw, lo, b))
+    out = {
+        "start_time": int(times[lo]), "end_time": int(times[b - 1]), "bars": int(b - lo),
+        "hold_pct": _safe((c[b - 1] / c[lo] - 1.0) * 100.0),
+        "trend_share_pct": _safe(100.0 * float(np.mean(det[lo:b] != SIDE))),
+    }
+    for v in VARIANTS:
+        vals = np.array([f[v]["sum_pct"] for f in fakes], dtype=float)
+        r = real[v]["sum_pct"]
+        out[v] = {"n": real[v]["n"], "sum_pct": r, "growth_pct": real[v]["growth_pct"],
+                  "fake_median": _safe(float(np.median(vals))), "beats": int(np.sum(r > vals)), "runs": runs}
+    return out
+
+
+def scorecard_cell(symbol, timeframe, start, end, params=None) -> dict:
+    """One scorecard cell: Tune and Check, real vs shuffled, before costs. The UI hides
+    Check until the scorecard's check is revealed; the holdout is never touched."""
+    params = params or {}
+    method = params.get("method") or tr.DEFAULT_METHOD
+    knobs = tr.method_params(method, params.get("knobs"))
+    check_start = int(params.get("check_start") or DEFAULT_CHECK_START)
+    holdout_start = int(params.get("holdout_start") or DEFAULT_HOLDOUT_START)
+    if check_start >= holdout_start:
+        raise ValueError("The check period must start before the holdout.")
+    runs = int(min(max(int(params.get("runs") or FAKE_RUNS), 5), 50))
+
+    df, broker = _load(symbol, timeframe)
+    times = df["time"].to_numpy(np.int64)
+    b1 = int(np.searchsorted(times, check_start))
+    b2 = int(np.searchsorted(times, holdout_start))
+    out = {"symbol": symbol, "timeframe": timeframe, "broker": broker,
+           "first_time": int(times[0]), "last_time": int(times[-1])}
+    out["tune"] = _period_vs_fakes(df, 0, b1, method, knobs, runs) if b1 > 0 else {"too_few": True, "bars": 0}
+    # Check: keep only the last SCORECARD_HISTORY real candles before it (same for real
+    # and fakes), so a 15m coin doesn't re-run 7 years of history 21 times.
+    cut = max(0, b1 - max(SCORECARD_HISTORY, 4 * tr.warmup_bars(method, knobs)))
+    out["check"] = (_period_vs_fakes(df.iloc[cut:b2].reset_index(drop=True), b1 - cut, b2 - cut, method, knobs, runs)
+                    if b2 > b1 else {"too_few": True, "bars": 0})
+    return out
