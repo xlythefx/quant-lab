@@ -214,6 +214,17 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 >   the live alerts.
 > - Backup before: `/root/quantlab-backups/live_alerts.json.20261202-before-ict-dannel3`.
 >   Undo = delete the 11 rules and put Dannel 3's old list back on Strategy Routing.
+>
+> **ICT Asia Sandbox → Nexa staging BYBIT too (added Dec 04, 2026, RUNNING since 06:43 UTC).**
+> Eleven more rules, `ICT Asia Sandbox {SYM} 15m - Nexa Bybit`, exact copies of the 11 `- Nexa Main`
+> ones (same strategy, params `{}` = weekends off, 20x, `live`, alias `ICT Asia - QuantLab`) that post
+> to `https://api.nexastaging.com/bybit_webhook` (Bybit main secret, typed, since no
+> earlier rule held it). A rule posts to one URL, so a second broker needs its own copy of each rule.
+> That makes **41 rules**. Only the Bybit account `Dannel Bybit Key1 - ICT (QuantLab)` (owner Dannel3)
+> takes them; Nexa Strategy Routing keeps Dima's Bybit `Demo` on VWMA-Reversion only. Checked with a
+> real `test-signal` EXIT_LONG on the KAVA rule: HTTP 200, reached Key1 only, nothing open to close.
+> - Backup before: `/root/quantlab-backups/live_alerts.json.20261204-before-ict-bybit`.
+>   Undo = delete the 11 `- Nexa Bybit` rules.
 
 - **Prod only: ubuntu-prod 191.218.162.171 → `lab.nexafamily.com`** (nginx basic auth,
   unit `quantlab.service`, port 6173). It is **NOT on staging 182** — no unit, no folder, no
