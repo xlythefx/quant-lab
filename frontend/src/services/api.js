@@ -396,6 +396,21 @@ export async function marketLabRegime({ symbol, timeframe, start_time, end_time,
   return data;
 }
 
+/** Regime Studio: detector methods + their sliders, answer-key sliders, default split dates. */
+export async function marketLabRegimeStudioCatalog() {
+  const { data } = await api.get("/api/marketlab/regime-studio/catalog");
+  return data;
+}
+
+/** Regime Studio run: detector + answer-key segments for the dates on screen, and
+ *  tune/check scores. params: { method, knobs, answer, check_start, holdout_start, include_candles }. */
+export async function marketLabRegimeStudio({ symbol, timeframe, start_time, end_time, params }) {
+  const { data } = await api.post("/api/marketlab/regime-studio", {
+    symbol, timeframe, start_time, end_time, params,
+  });
+  return data;
+}
+
 /** Causal Gaussian-HMM regime classification (same response shape as marketLabRegime).
  *  The HMM re-fits across history, so a cold run can take a while — allow up to 5 min. */
 export async function marketLabRegimeHmm({ symbol, timeframe, start_time, end_time, params }) {

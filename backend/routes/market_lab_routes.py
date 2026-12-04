@@ -5,6 +5,9 @@ All three are synchronous POSTs (fast vectorized passes over one DataFrame — n
 jobs/threads/sockets). See services/market_lab.py for the math.
 
 POST /api/marketlab/regime      — regime classification + forward-return / transition stats
+POST /api/marketlab/regime-studio — Up/Down/Sideways detector vs a hindsight answer key, scored
+     on a tune / check split (holdout locked); GET …/regime-studio/catalog lists the sliders
+     (see services/regime_studio.py)
 POST /api/marketlab/volatility  — realized vol, clustering, EWMA/persistence forecast + skill
 POST /api/marketlab/statistics  — day/hour (UTC) returns, autocorrelation, distribution, streaks
 POST /api/marketlab/weekday-windows — 7×7 entry-day → exit-day grid (Weekday Swing V2 fills), IS/OOS
@@ -24,6 +27,7 @@ import logging
 from flask import Blueprint, jsonify, request
 
 from services import market_lab
+from services import regime_studio
 from services import pair_check as pair_check_svc
 from services import drift_check as drift_svc
 from utils.validators import validate_symbol, validate_timeframe, ValidationError
@@ -72,6 +76,19 @@ def _run(fn, name):
 @market_lab_bp.post("/regime")
 def regime():
     return _run(market_lab.classify_regimes, "regime")
+
+
+@market_lab_bp.get("/regime-studio/catalog")
+def regime_studio_catalog():
+    """Detector methods + their sliders, the answer-key sliders, default split dates."""
+    return jsonify(regime_studio.catalog())
+
+
+@market_lab_bp.post("/regime-studio")
+def regime_studio_run():
+    """Detector colors + answer key + tune/check scores (params: method, knobs, answer,
+    check_start, holdout_start, include_candles). start/end_time = the dates on screen."""
+    return _run(regime_studio.studio, "regime_studio")
 
 
 @market_lab_bp.post("/regime-hmm")

@@ -21,6 +21,7 @@ import RegimeCandleChart from "../components/marketlab/RegimeCandleChart.jsx";
 import WeekdayWindowsTab from "../components/marketlab/WeekdayWindowsTab.jsx";
 import PairCheckTab from "../components/marketlab/PairCheckTab.jsx";
 import DriftCheckTab from "../components/marketlab/DriftCheckTab.jsx";
+import RegimeStudioTab from "../components/marketlab/RegimeStudioTab.jsx";
 
 // ---- date helpers (same convention as WalkForward) ----
 function dateStrToEpoch(s, endOfDay = false) {
@@ -37,6 +38,7 @@ function fmtDate(epoch) {
 const TABS = [
   { id: "regime", label: "Regime" },
   { id: "regimehmm", label: "HMM Regime" },
+  { id: "studio", label: "Regime Studio" },
   { id: "volatility", label: "Volatility" },
   { id: "statistics", label: "Statistics" },
   { id: "weekdays", label: "Weekday Windows" },
@@ -232,7 +234,7 @@ export default function MarketLab() {
   }[which] || {});
 
   async function runActive() {
-    if (!canRun || tab === "bench" || tab === "pair" || tab === "drift") return;
+    if (!canRun || tab === "bench" || tab === "pair" || tab === "drift" || tab === "studio") return;
     const which = tab;
     setLoading((s) => ({ ...s, [which]: true }));
     setErrors((s) => ({ ...s, [which]: null }));
@@ -254,7 +256,7 @@ export default function MarketLab() {
   return (
     <div className="min-h-screen flex flex-col">
       <Navbar view="marketlab" />
-      <main className="flex-1 p-6 max-w-7xl w-full mx-auto space-y-5">
+      <main className={`flex-1 p-6 ${tab === "studio" ? "max-w-[1600px]" : "max-w-7xl"} w-full mx-auto space-y-5`}>
         <header>
           <h1 className="text-2xl font-semibold">Market Lab</h1>
           <p className="text-sm text-muted mt-1">
@@ -264,8 +266,8 @@ export default function MarketLab() {
           </p>
         </header>
 
-        {/* ---- shared setup bar (Pair Check and Drift Check have their own) ---- */}
-        {tab !== "pair" && tab !== "drift" && (
+        {/* ---- shared setup bar (Pair Check, Drift Check and Regime Studio have their own) ---- */}
+        {tab !== "pair" && tab !== "drift" && tab !== "studio" && (
         <section className="rounded-xl border border-line bg-bg-panel/60 p-4">
           <div className="flex flex-wrap items-end gap-4">
             <SymbolSelector value={symbol} options={symbols} datasets={datasets} onChange={setSymbol} />
@@ -350,6 +352,11 @@ export default function MarketLab() {
         {tab === "weekdays" && <WeekdayWindowsTab data={results.weekdays} loading={loading.weekdays} />}
         {tab === "pair" && <PairCheckTab datasets={datasets} />}
         {tab === "drift" && <DriftCheckTab datasets={datasets} />}
+        {tab === "studio" && (
+          <RegimeStudioTab symbol={symbol} setSymbol={setSymbol} timeframe={timeframe}
+            setTimeframe={setTimeframe} symbols={symbols} datasets={datasets}
+            tfsForSymbol={tfsForSymbol} currentDataset={currentDataset} />
+        )}
         {tab === "scanner" && (
           <ScannerTab data={results.scanner} loading={loading.scanner}
             symbol={symbol} scanParams={scanParams} regimeParams={regimeParams}
