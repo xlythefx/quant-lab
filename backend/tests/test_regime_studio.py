@@ -140,3 +140,83 @@ def test_bad_inputs(fake_data):
         rs.studio("FAKE", "1h", None, None, {"check_start": T0 + 9000, "holdout_start": T0 + 100})
     # out-of-range slider values are clamped, not rejected
     assert tr.method_params("ma_slope", {"ma_length": 99999})["ma_length"] == 400
+
+
+# --------------------------------------------------------------------------- #
+# Part 2 — Trade it, coin-flip, does it predict
+# --------------------------------------------------------------------------- #
+from services import live_check                                  # noqa: E402
+from services.strategies.regime_trend import RegimeTrendStrategy  # noqa: E402
+
+
+@pytest.mark.parametrize("method", list(tr.METHODS))
+def test_trade_it_strategy_is_live_ready(method):
+    # on_candle replayed like the alerts daemon (warm-up, forced flat, a restart
+    # through JSON) must send the same actions on the same candles as vectorized().
+    res = live_check.check(RegimeTrendStrategy, _random_walk(n=2500, seed=11), {"method": method})
+    assert res["verdict"] == "LIVE-READY", res
+
+
+def test_trade_it_go_flat_and_sides():
+    df = _random_walk(n=3000, seed=5)
+    both = RegimeTrendStrategy({"method": "breakout"}).vectorized(df)
+    longs = RegimeTrendStrategy({"method": "breakout", "sides": {"long": True, "short": False}}).vectorized(df)
+    labels, warm, _ = tr.detect(df, "breakout")
+    # in a long exactly while Up, in a short exactly while Down, flat otherwise
+    pos, path = 0, []
+    for i in range(len(df)):
+        if both.exit_long[i] or both.exit_short[i]:
+            pos = 0
+        if both.entry_long[i]:
+            pos = 1
+        elif both.entry_short[i]:
+            pos = -1
+        path.append(pos)
+    path = np.array(path)
+    assert np.all(path[:warm] == 0)
+    assert np.array_equal(path[warm:] == 1, labels[warm:] == tr.UP)
+    assert np.array_equal(path[warm:] == -1, labels[warm:] == tr.DOWN)
+    # longs only: same long trades, no shorts
+    assert not longs.entry_short.any()
+    assert np.array_equal(longs.entry_long.to_numpy(), both.entry_long.to_numpy())
+    assert np.array_equal(longs.exit_long.to_numpy(), both.exit_long.to_numpy())
+
+
+def test_quick_trades_split_by_side():
+    df = _random_walk(n=3000, seed=8)
+    det, warm, _ = tr.detect(df, "adx_trend")
+    q = rs._quick_trade_sums(df.open.to_numpy(float), df.close.to_numpy(float), det, warm, warm, len(df))
+    assert q["both"]["n"] == q["long"]["n"] + q["short"]["n"]
+    assert q["both"]["sum_pct"] == pytest.approx(q["long"]["sum_pct"] + q["short"]["sum_pct"])
+
+
+def test_shuffle_keeps_candles_changes_order():
+    df = _random_walk(n=2000, seed=9)
+    fake = rs._shuffled(df, 500, 1500, seed=1)
+    assert len(fake) == 1500
+    pd.testing.assert_frame_equal(fake.iloc[:500], df.iloc[:500])          # history stays real
+    real_r = np.sort(df.close.to_numpy()[500:1500] / df.close.to_numpy()[499:1499])
+    fake_r = np.sort(fake.close.to_numpy()[500:1500] / fake.close.to_numpy()[499:1499])
+    assert np.allclose(real_r, fake_r)                                      # same moves...
+    assert fake.close.iloc[-1] == pytest.approx(df.close.iloc[1499])        # ...same overall drift
+    assert not np.allclose(fake.close.to_numpy()[500:1500], df.close.to_numpy()[500:1500])  # new order
+    assert np.all(fake.high >= fake[["open", "close"]].max(axis=1) - 1e-9)
+    assert np.all(fake.low <= fake[["open", "close"]].min(axis=1) + 1e-9)
+
+
+def test_predict_stays_inside_its_period():
+    close = np.linspace(100, 200, 1000)
+    det = np.zeros(1000, dtype=np.int8)
+    out = rs._predict(det, close, 0, 600, fwd=50)
+    assert out["all"]["n"] == 550           # the last 50 candles' moves would end past 600
+    assert out["side"]["noise"] in (True, False)
+
+
+def test_trade_stats_units():
+    s = rs._trade_stats(np.array([10.0, -5.0, 10.0]), np.array([1.0, 2.0, 3.0]), fee_side_pct=0.0)
+    assert s["sum_pct"] == pytest.approx(15.0)
+    assert s["all_in_growth_pct"] == pytest.approx((1.1 * 0.95 * 1.1 - 1) * 100)
+    assert s["worst_dip_pct"] == pytest.approx(5.0)
+    assert s["profit_factor"] == pytest.approx(4.0)
+    fees = rs._trade_stats(np.array([1.0]), np.array([1.0]), fee_side_pct=0.1)
+    assert fees["after_fees_pct"] == pytest.approx(0.8)

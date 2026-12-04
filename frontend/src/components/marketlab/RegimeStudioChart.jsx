@@ -16,6 +16,7 @@ import { fmtDateLong, fmtNum } from "../../services/format.js";
  *   masks:    [{ from, to|null, kind: "holdout"|"check", label }]  colors hidden there
  *   show:     { up, side, down }   which colors to draw
  *   mode:     "background" | "candles"
+ *   markers:  lightweight-charts markers ({time, position, color, shape}), sorted by time
  */
 export const STUDIO_COLORS = { up: "#22c55e", side: "#94a3b8", down: "#ef4444" };
 export const STUDIO_LABELS = { up: "Up", side: "Sideways", down: "Down" };
@@ -61,7 +62,7 @@ function fmtStamp(t) {
 
 export default function RegimeStudioChart({
   candles, detector, answer, masks = [], show = { up: true, side: true, down: true },
-  mode = "background", height = 460,
+  mode = "background", height = 460, markers = [],
 }) {
   const wrapRef = useRef(null);
   const chartBoxRef = useRef(null);
@@ -70,6 +71,7 @@ export default function RegimeStudioChart({
   const chartRef = useRef(null);
   const seriesRef = useRef(null);
   const dataKeyRef = useRef(null);
+  const markersRef = useRef(markers);
   const drawRef = useRef(() => {});
   const [hover, setHover] = useState(null);
 
@@ -196,8 +198,15 @@ export default function RegimeStudioChart({
       ts.fitContent();
       dataKeyRef.current = key;
     }
+    series.setMarkers(markersRef.current || []);
     drawRef.current();
   }, [candles, n, candleColors]);
+
+  // ---- Buy / Sell marks from "Trade it" ----
+  useEffect(() => {
+    markersRef.current = markers;
+    seriesRef.current?.setMarkers(markers || []);
+  }, [markers]);
 
   // ---- colors changed without new candles ----
   useEffect(() => { drawRef.current(); }, [detRuns, ansRuns, masks, mode]);

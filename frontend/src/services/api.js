@@ -411,6 +411,24 @@ export async function marketLabRegimeStudio({ symbol, timeframe, start_time, end
   return data;
 }
 
+/** Regime Studio "Trade it": the colors through the normal engine (Tune / Check stats). */
+export async function marketLabRegimeStudioTradeIt({ symbol, timeframe, params }) {
+  const { data } = await api.post("/api/marketlab/regime-studio/trade-it", { symbol, timeframe, params });
+  return data;
+}
+
+/** Regime Studio coin-flip test: real coin vs 20 shuffled copies (params.period = tune | check). */
+export async function marketLabRegimeStudioCoinFlip({ symbol, timeframe, params }) {
+  const { data } = await api.post("/api/marketlab/regime-studio/coin-flip", { symbol, timeframe, params });
+  return data;
+}
+
+/** Regime Studio live check: regime_trend's live part vs its backtest part with these settings. */
+export async function marketLabRegimeStudioLiveCheck({ symbol, timeframe, params }) {
+  const { data } = await api.post("/api/marketlab/regime-studio/live-check", { symbol, timeframe, params });
+  return data;
+}
+
 /** Causal Gaussian-HMM regime classification (same response shape as marketLabRegime).
  *  The HMM re-fits across history, so a cold run can take a while — allow up to 5 min. */
 export async function marketLabRegimeHmm({ symbol, timeframe, start_time, end_time, params }) {

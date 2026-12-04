@@ -91,6 +91,25 @@ def regime_studio_run():
     return _run(regime_studio.studio, "regime_studio")
 
 
+@market_lab_bp.post("/regime-studio/trade-it")
+def regime_studio_trade_it():
+    """The colors as the regime_trend strategy through the normal engine, up to the holdout;
+    Tune / Check stats for both sides, longs only, shorts only, vs holding."""
+    return _run(regime_studio.trade_it, "regime_studio_trade_it")
+
+
+@market_lab_bp.post("/regime-studio/coin-flip")
+def regime_studio_coin_flip():
+    """Real coin vs 20 shuffled copies (params.period = tune | check)."""
+    return _run(regime_studio.coin_flip, "regime_studio_coin_flip")
+
+
+@market_lab_bp.post("/regime-studio/live-check")
+def regime_studio_live_check():
+    """regime_trend's live part vs its backtest part, candle by candle, with these settings."""
+    return _run(regime_studio.live_check_run, "regime_studio_live_check")
+
+
 @market_lab_bp.post("/regime-hmm")
 def regime_hmm():
     return _run(market_lab.classify_regimes_hmm, "regime_hmm")

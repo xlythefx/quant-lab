@@ -3,7 +3,10 @@ import SymbolSelector from "../SymbolSelector.jsx";
 import TimeframeSelector from "../TimeframeSelector.jsx";
 import DateRangePicker from "../DateRangePicker.jsx";
 import { usePersistentState } from "../../services/usePersistentState.js";
-import { marketLabRegimeStudio, marketLabRegimeStudioCatalog } from "../../services/api.js";
+import {
+  marketLabRegimeStudio, marketLabRegimeStudioCatalog, marketLabRegimeStudioTradeIt,
+  marketLabRegimeStudioCoinFlip, marketLabRegimeStudioLiveCheck,
+} from "../../services/api.js";
 import { fmtNum, fmtInt, fmtPct, fmtDateLong, fmtDateStr } from "../../services/format.js";
 import RegimeStudioChart, { STUDIO_COLORS, STUDIO_LABELS } from "./RegimeStudioChart.jsx";
 
@@ -44,6 +47,14 @@ export default function RegimeStudioTab({
   const [mode, setMode] = usePersistentState("ql.mlab.studio.mode", "background");
   const [reveals, setReveals] = usePersistentState("ql.mlab.studio.reveals", {});
   const [revealedFor, setRevealedFor] = useState(null);
+  const [fwd, setFwd] = usePersistentState("ql.mlab.studio.fwd", 24);
+  const [markerSide, setMarkerSide] = usePersistentState("ql.mlab.studio.markers", "both");
+  // Part 2 results, each stamped with the settings it was run on (stale = different now)
+  const [tradeRes, setTradeRes] = useState(null);   // {sig, data}
+  const [flipRes, setFlipRes] = useState({});       // period -> {sig, data}
+  const [liveRes, setLiveRes] = useState(null);     // {sig, data}
+  const [busy, setBusy] = useState({});             // trade | tune | check | live -> bool
+  const [p2Error, setP2Error] = useState(null);
 
   const [res, setRes] = useState(null);
   const [candles, setCandles] = useState(null);
@@ -101,6 +112,7 @@ export default function RegimeStudioTab({
             check_start: isoToEpoch(split.check),
             holdout_start: isoToEpoch(split.holdout),
             include_candles: loadedKey.current !== candleKey,
+            fwd,
           },
         });
         if (id !== reqId.current) return;
@@ -117,7 +129,7 @@ export default function RegimeStudioTab({
     }, 300);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalog, symbol, timeframe, currentDataset, method, settingsSig, viewRange.start, viewRange.end]);
+  }, [catalog, symbol, timeframe, currentDataset, method, settingsSig, viewRange.start, viewRange.end, fwd]);
 
   const meta = res?.meta;
   const masks = useMemo(() => {
@@ -138,6 +150,65 @@ export default function RegimeStudioTab({
     setRevealedFor(settingsSig);
     setReveals({ ...reveals, [revealKey]: revealCount + 1 });
   }
+
+  // ---- Part 2: Trade it / coin-flip / live check (run on a button, not on every slider move) ----
+  const tradeSig = JSON.stringify({ symbol, timeframe, method, knobs, split });
+  const liveSig = JSON.stringify({ symbol, timeframe, method, knobs });
+  const tradeFresh = tradeRes?.sig === tradeSig;
+  const p2Params = () => ({
+    method, knobs, answer,
+    check_start: isoToEpoch(split.check), holdout_start: isoToEpoch(split.holdout),
+  });
+  async function runP2(key, call, done) {
+    setBusy((b) => ({ ...b, [key]: true }));
+    setP2Error(null);
+    try {
+      done(await call());
+    } catch (e) {
+      setP2Error(e?.response?.data?.error || e.message);
+    } finally {
+      setBusy((b) => ({ ...b, [key]: false }));
+    }
+  }
+  const runTrade = () => {
+    const sig = tradeSig;
+    runP2("trade", () => marketLabRegimeStudioTradeIt({ symbol, timeframe, params: p2Params() }),
+          (data) => setTradeRes({ sig, data }));
+  };
+  const runFlip = (period) => {
+    const sig = settingsSig;
+    runP2(period, () => marketLabRegimeStudioCoinFlip({ symbol, timeframe, params: { ...p2Params(), period } }),
+          (data) => setFlipRes((r) => ({ ...r, [period]: { sig, data } })));
+  };
+  const runLive = () => {
+    const sig = liveSig;
+    runP2("live", () => marketLabRegimeStudioLiveCheck({ symbol, timeframe, params: p2Params() }),
+          (data) => setLiveRes({ sig, data }));
+  };
+
+  // Buy / sell arrows for the trades on screen. Check-period trades stay hidden until
+  // the check is revealed; nothing reaches the holdout (the run stops before it).
+  const markers = useMemo(() => {
+    const trades = tradeFresh ? tradeRes.data.trades : null;
+    if (!trades || !candles?.time?.length || markerSide === "off") return [];
+    const t0 = candles.time[0];
+    const t1 = candles.time[candles.time.length - 1];
+    const hideFrom = checkRevealed ? isoToEpoch(split.holdout) : isoToEpoch(split.check);
+    const visible = (t) => t >= t0 && t <= t1 && t < hideFrom;
+    const out = [];
+    for (const [et, xt, s] of trades) {
+      if ((markerSide === "long" && s !== 1) || (markerSide === "short" && s !== -1)) continue;
+      const long = s === 1;
+      if (visible(et)) {
+        out.push({ time: et, position: long ? "belowBar" : "aboveBar", shape: long ? "arrowUp" : "arrowDown",
+                   color: long ? STUDIO_COLORS.up : STUDIO_COLORS.down });
+      }
+      if (visible(xt)) {
+        out.push({ time: xt, position: long ? "aboveBar" : "belowBar", shape: "circle", color: "#e2e8f0" });
+      }
+    }
+    return out.sort((a, b) => a.time - b.time);
+  }, [tradeFresh, tradeRes, candles, markerSide, checkRevealed, split.check, split.holdout]);
 
   return (
     <div className="space-y-4">
@@ -196,6 +267,25 @@ export default function RegimeStudioTab({
               </span>
             )}
           </div>
+          {tradeFresh && (
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
+              <span>Trade arrows:</span>
+              <div className="flex rounded-md border border-line overflow-hidden">
+                {[["both", "Both"], ["long", "Longs"], ["short", "Shorts"], ["off", "Off"]].map(([v, l]) => (
+                  <button key={v} onClick={() => setMarkerSide(v)}
+                    className={`px-2 py-0.5 ${markerSide === v ? "bg-accent-blue/20 text-text" : "hover:text-text"}`}>
+                    {l}
+                  </button>
+                ))}
+              </div>
+              <span>
+                <span style={{ color: STUDIO_COLORS.up }}>▲</span> buy ·{" "}
+                <span style={{ color: STUDIO_COLORS.down }}>▼</span> sell short ·{" "}
+                <span className="text-text">●</span> close. Placed on the candle the order fills (the open
+                after the color changed).
+              </span>
+            </div>
+          )}
           {meta?.view?.capped && (
             <div className="text-[11px] text-amber-400">
               Showing the last {fmtInt(meta.view.bars)} candles of your range. Pick a shorter range to see the rest.
@@ -203,7 +293,7 @@ export default function RegimeStudioTab({
           )}
           {candles ? (
             <RegimeStudioChart candles={candles} detector={res?.detector} answer={res?.answer}
-                               masks={masks} show={show} mode={mode} height={460} />
+                               masks={masks} show={show} mode={mode} height={460} markers={markers} />
           ) : (
             <div className="h-[460px] flex items-center justify-center text-sm text-muted">
               {loading ? "Loading candles…" : "Pick a coin and timeframe."}
@@ -289,7 +379,382 @@ export default function RegimeStudioTab({
           )}
         </div>
       )}
+
+      {/* ---- Part 2: does it predict / trade it / coin flip ---- */}
+      {res && (
+        <PredictPanel predict={res.predict} checkRevealed={checkRevealed} fwd={fwd} setFwd={setFwd}
+                      barSec={meta?.bar_seconds} />
+      )}
+
+      {p2Error && (
+        <div className="rounded-md border border-loss/40 bg-loss/10 px-4 py-3 text-sm text-loss">{p2Error}</div>
+      )}
+
+      {res && (
+        <TradePanel result={tradeRes} fresh={tradeFresh} busy={!!busy.trade} onRun={runTrade}
+                    checkRevealed={checkRevealed} live={liveRes} liveFresh={liveRes?.sig === liveSig}
+                    liveBusy={!!busy.live} onLive={runLive} />
+      )}
+
+      {res && (
+        <FlipPanel results={flipRes} sig={settingsSig} busy={busy} onRun={runFlip} checkRevealed={checkRevealed} />
+      )}
     </div>
+  );
+}
+
+// --------------------------------------------------------------------------- //
+// Part 2 panels
+// --------------------------------------------------------------------------- //
+const pctOrDash = (v, signed = true) => (v == null ? "—" : fmtPct(v, signed));
+const signCls = (v) => (v == null ? "text-muted" : v > 0 ? "text-profit" : v < 0 ? "text-loss" : "text-text");
+
+function humanSpan(sec) {
+  if (!sec) return "";
+  if (sec < 3600) return `${fmtNum(sec / 60)} minutes`;
+  if (sec < 2 * 86400) return `${fmtNum(sec / 3600)} hours`;
+  return `${fmtNum(sec / 86400)} days`;
+}
+
+function Panel({ title, sub, right, children }) {
+  return (
+    <section className="rounded-xl border border-line bg-bg-panel/60 p-5 space-y-3">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <div className="text-sm font-semibold">{title} {sub && <span className="text-muted font-normal">· {sub}</span>}</div>
+        {right}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function PredictPanel({ predict, checkRevealed, fwd, setFwd, barSec }) {
+  const [draft, setDraft] = useState(String(fwd));
+  useEffect(() => setDraft(String(fwd)), [fwd]);
+  const commit = () => {
+    const v = Math.round(Number(draft));
+    if (Number.isFinite(v) && v >= 1 && v <= 500) setFwd(v);
+    else setDraft(String(fwd));
+  };
+  const blocks = [["Tune", predict?.tune]];
+  if (checkRevealed) blocks.push(["Check", predict?.check]);
+  return (
+    <Panel title="Does it predict?" sub="what happened after each color"
+      right={
+        <label className="flex items-center gap-2 text-xs text-muted">
+          Look ahead
+          <input value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
+            onKeyDown={(e) => e.key === "Enter" && commit()}
+            className="w-14 px-2 py-0.5 text-xs font-mono rounded-md bg-bg-panel border border-line focus:outline-none focus:border-accent-blue" />
+          candles{barSec ? ` (≈ ${humanSpan(fwd * barSec)})` : ""}
+        </label>
+      }>
+      <p className="text-[11px] text-muted">
+        The colors above <i>describe</i> the past. This asks the harder question: after the detector says Up, does
+        the price actually keep rising more than usual? "Gap" = the average move after that color minus the average
+        move after any candle. If the gap is smaller than its normal wobble (2 standard errors, counting only
+        non-overlapping stretches), it's marked <b className="text-text">noise</b>.
+      </p>
+      <div className={`grid gap-4 ${blocks.length > 1 ? "md:grid-cols-2" : ""}`}>
+        {blocks.map(([name, p]) => (
+          <div key={name} className="space-y-1.5">
+            <div className="text-[10px] uppercase tracking-wider text-muted">{name}</div>
+            {!p || p.too_few ? (
+              <p className="text-xs text-muted">Too few candles to test.</p>
+            ) : (
+              <>
+                <div className="text-xs text-muted">
+                  After any candle: {pctOrDash(p.all.avg_pct)} on average, up {fmtPct(p.all.up_share_pct, false)} of
+                  the time · {fmtInt(p.all.n)} candles
+                </div>
+                {COLORS.map((c) => {
+                  const r = p[c];
+                  if (!r) return null;
+                  if (r.avg_pct == null) {
+                    return (
+                      <div key={c} className="text-xs text-muted">
+                        <span className="font-medium" style={{ color: STUDIO_COLORS[c] }}>{STUDIO_LABELS[c]}</span>: said
+                        too rarely to test ({fmtInt(r.n)} candles).
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={c} className="flex flex-wrap items-center gap-x-2 text-xs">
+                      <span className="w-20 font-medium" style={{ color: STUDIO_COLORS[c] }}>{STUDIO_LABELS[c]}</span>
+                      <span>avg {pctOrDash(r.avg_pct)}</span>
+                      <span className={r.noise ? "text-muted" : signCls(r.edge_pct)}>gap {pctOrDash(r.edge_pct)}</span>
+                      <span className="text-muted">± {fmtNum(2 * r.se_pct)}%</span>
+                      <span className={`px-1.5 rounded text-[10px] ${r.noise ? "bg-bg-elev text-muted" : "bg-accent-blue/20 text-text"}`}>
+                        {r.noise ? "noise" : "real gap"}
+                      </span>
+                      <span className="text-muted">· up {fmtPct(r.up_share_pct, false)} · {fmtInt(r.n)} candles</span>
+                    </div>
+                  );
+                })}
+              </>
+            )}
+          </div>
+        ))}
+      </div>
+      <p className="text-[11px] text-muted">
+        For a trend detector you'd want Up followed by a positive gap and Down by a negative one. Sideways should
+        sit near zero. All "noise" is common: knowing a trend is on doesn't mean it carries on.
+      </p>
+    </Panel>
+  );
+}
+
+const VARIANT_LABELS = { both: "Both sides", long: "Longs only", short: "Shorts only" };
+
+function TradeTable({ period }) {
+  const rows = [
+    ["Trades", (s) => fmtInt(s.n), null],
+    ["Win rate", (s) => (s.n ? fmtPct(s.win_rate, false) : "—"), null],
+    ["Avg trade", (s) => pctOrDash(s.avg_pct), (s) => s.avg_pct],
+    ["Sum of trades", (s) => pctOrDash(s.sum_pct), (s) => s.sum_pct],
+    ["All-in growth", (s) => pctOrDash(s.all_in_growth_pct), (s) => s.all_in_growth_pct],
+    ["Profit factor", (s) => (s.profit_factor == null ? "—" : fmtNum(s.profit_factor)), null],
+    ["Worst dip", (s) => (s.worst_dip_pct == null ? "—" : `-${fmtNum(s.worst_dip_pct)}%`), null],
+    ["Avg hold", (s) => (s.avg_hold_hours == null ? "—" : `${fmtNum(s.avg_hold_hours)} h`), null],
+  ];
+  return (
+    <table className="w-full text-xs">
+      <thead>
+        <tr className="text-[10px] uppercase tracking-wider text-muted">
+          <th className="text-left font-normal py-1"></th>
+          {Object.values(VARIANT_LABELS).map((l) => <th key={l} className="text-right font-normal py-1">{l}</th>)}
+          <th className="text-right font-normal py-1">Hold the coin</th>
+        </tr>
+      </thead>
+      <tbody className="font-mono">
+        {rows.map(([label, fmt, val]) => (
+          <tr key={label} className="border-t border-line/50">
+            <td className="py-1 font-sans text-muted">{label}</td>
+            {Object.keys(VARIANT_LABELS).map((v) => {
+              const s = period[v] || { n: 0 };
+              return (
+                <td key={v} className={`py-1 text-right ${val && s.n ? signCls(val(s)) : ""}`}>
+                  {s.n || label === "Trades" ? fmt(s) : "—"}
+                </td>
+              );
+            })}
+            <td className={`py-1 text-right ${label === "All-in growth" ? signCls(period.hold_pct) : "text-muted"}`}>
+              {label === "All-in growth" ? pctOrDash(period.hold_pct) : "—"}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function TradePanel({ result, fresh, busy, onRun, checkRevealed, live, liveFresh, liveBusy, onLive }) {
+  const d = result?.data;
+  const periods = d ? [["Tune", d.periods.tune]] : [];
+  if (d && checkRevealed && fresh) periods.push(["Check", d.periods.check]);
+  return (
+    <Panel title="Trade it" sub="long while Up · short while Down · out while Sideways"
+      right={
+        <div className="flex items-center gap-2">
+          <button onClick={onLive} disabled={liveBusy}
+            className="px-3 py-1 text-xs rounded-md border border-line text-muted hover:text-text hover:border-accent-blue disabled:opacity-40">
+            {liveBusy ? "Checking…" : "Live check"}
+          </button>
+          <button onClick={onRun} disabled={busy}
+            className="px-4 py-1.5 rounded-md bg-accent-grad text-white text-sm font-medium disabled:opacity-40">
+            {busy ? "Running…" : d && fresh ? "Run again" : "Run Trade it"}
+          </button>
+        </div>
+      }>
+      <p className="text-[11px] text-muted">
+        Turns the detector's colors into trades through the normal backtest engine (strategy "Regime Trend
+        (Studio)"): the order fills at the next candle's open, one position at a time, and the run stops before the
+        holdout. <b className="text-text">Sum of trades</b> adds each trade's % move. <b className="text-text">All-in
+        growth</b> compounds them as if every trade used the whole account, after fees. That is the same unit as
+        holding the coin, so compare those two.
+      </p>
+      {live && (
+        <LiveCheckLine data={live.data} fresh={liveFresh} />
+      )}
+      {!d && !busy && <p className="text-sm text-muted">Press "Run Trade it" when you want to see the trades for these settings.</p>}
+      {d && !fresh && (
+        <div className="text-xs rounded-md border border-amber-400/40 bg-amber-400/10 text-amber-400 px-3 py-2">
+          The settings changed since this run, so these numbers and the chart arrows are out of date. Run it again.
+        </div>
+      )}
+      {d && (
+        <div className={`space-y-4 ${fresh ? "" : "opacity-50"}`}>
+          {periods.map(([name, p]) => (
+            <div key={name} className="space-y-1">
+              <div className="text-[11px] text-muted">
+                <span className="uppercase tracking-wider text-[10px]">{name}</span>
+                {p.start_time != null && <> · {fmtDateLong(p.start_time)} – {fmtDateLong(p.end_time)}</>}
+                {" "}· trades counted in the period they opened
+              </div>
+              <TradeTable period={p} />
+            </div>
+          ))}
+          {fresh && !checkRevealed && (
+            <p className="text-xs text-muted">Check-period trades stay hidden until you reveal the check above.</p>
+          )}
+          <p className="text-[11px] text-muted">
+            Costs from Risk Settings: fee {fmtNum(d.costs.fee_pct_side)}% per side, slippage{" "}
+            {fmtNum(d.costs.slippage_bps)} bp. Beating "Hold the coin" on Tune proves little on its own: you tuned on
+            it. The coin-flip test below asks whether the colors beat luck.
+          </p>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+function LiveCheckLine({ data, fresh }) {
+  const ok = data.live_ready;
+  return (
+    <div className={`text-xs rounded-md border px-3 py-2 space-y-1 ${fresh ? "" : "opacity-50"} ${
+      ok ? "border-profit/40 bg-profit/10" : "border-amber-400/40 bg-amber-400/10"}`}>
+      <div>
+        <b className={ok ? "text-profit" : "text-amber-400"}>{data.verdict}</b>
+        {data.backtest_actions != null && (
+          <span className="text-muted">
+            {" "}· live part matched {fmtInt(data.matching)} of {fmtInt(data.backtest_actions)} backtest actions on
+            the last {fmtInt(data.bars)} candles ({data.from} – {data.to}), with a restart halfway
+            {fresh ? "" : " · settings changed since"}
+          </span>
+        )}
+      </div>
+      {data.error && <div className="text-loss">{data.error}</div>}
+      {(data.differences || []).slice(0, 3).map((x) => (
+        <div key={x.time} className="text-muted font-mono">{x.time}: backtest {x.backtest} · live {x.live}</div>
+      ))}
+      {data.history_note && <div className="text-amber-400">{data.history_note}</div>}
+    </div>
+  );
+}
+
+const FLIP_ROWS = [
+  ["trades.both", "Trade sum, both sides", "%"],
+  ["trades.long", "Trade sum, longs only", "%"],
+  ["trades.short", "Trade sum, shorts only", "%"],
+  ["trend_share", "Time in a trend color", "share"],
+  ["gain_pts", "Beats a lazy guess", "pts"],
+];
+
+function pick(obj, path) {
+  return path.split(".").reduce((o, k) => (o == null ? o : o[k]), obj);
+}
+
+function flipVerdict(s, money) {
+  // "Beats at least 19 of 20" ≈ the usual 5% bar for "not luck".
+  if (!s) return null;
+  const share = s.real_beats / s.runs;
+  if (share >= 0.95) return [money ? "profit" : "text", `Higher than ${fmtInt(s.real_beats)} of ${fmtInt(s.runs)} shuffled coins.`];
+  if (share <= 0.05) return [money ? "loss" : "text", `Lower than ${fmtInt(s.runs - s.real_beats)} of ${fmtInt(s.runs)} shuffled coins.`];
+  return ["muted", `Inside the shuffled range (higher than ${fmtInt(s.real_beats)} of ${fmtInt(s.runs)})${money ? ": no better than luck." : "."}`];
+}
+
+function RangeBar({ s, unit }) {
+  // Shuffled copies' min–max as a bar, their median as a tick, the real coin as a dot.
+  const lo = Math.min(s.fake_min, s.real);
+  const hi = Math.max(s.fake_max, s.real);
+  const span = hi - lo || 1;
+  const x = (v) => `${(100 * (v - lo)) / span}%`;
+  const fmtV = (v) => (unit === "pts" ? pts(v) : unit === "share" ? fmtPct(v, false) : fmtPct(v));
+  return (
+    <div className="space-y-0.5">
+      <div className="relative h-3">
+        <div className="absolute top-1 h-1 rounded bg-slate-500/50"
+             style={{ left: x(s.fake_min), width: `calc(${x(s.fake_max)} - ${x(s.fake_min)})` }} />
+        <div className="absolute top-0 h-3 w-px bg-slate-300" style={{ left: x(s.fake_median) }} />
+        <div className="absolute top-0 h-3 w-3 -ml-1.5 rounded-full bg-accent-blue border border-white/70"
+             style={{ left: x(s.real) }} />
+      </div>
+      <div className="flex justify-between text-[10px] text-muted font-mono">
+        <span>shuffled {fmtV(s.fake_min)} … {fmtV(s.fake_max)} (median {fmtV(s.fake_median)})</span>
+        <span className="text-text">real {fmtV(s.real)}</span>
+      </div>
+    </div>
+  );
+}
+
+function FlipResult({ data, stale }) {
+  const vcls = { profit: "text-profit", loss: "text-loss", muted: "text-muted", text: "text-text" };
+  return (
+    <div className={`space-y-3 ${stale ? "opacity-50" : ""}`}>
+      <div className="text-[11px] text-muted">
+        {fmtDateLong(data.start_time)} – {fmtDateLong(data.end_time)} · {fmtInt(data.runs)} shuffled copies · real
+        coin's trades: {fmtInt(data.real_trade_counts?.both)} both, {fmtInt(data.real_trade_counts?.long)} long,{" "}
+        {fmtInt(data.real_trade_counts?.short)} short
+      </div>
+      {FLIP_ROWS.map(([path, label, unit]) => {
+        const s = pick(data, path);
+        if (!s) return null;
+        const v = flipVerdict(s, path.startsWith("trades."));
+        return (
+          <div key={path} className="space-y-1">
+            <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+              <span className="font-medium">{label}</span>
+              {v && <span className={vcls[v[0]]}>{v[1]}</span>}
+            </div>
+            <RangeBar s={s} unit={unit} />
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function FlipPanel({ results, sig, busy, onRun, checkRevealed }) {
+  const btn = (period, label, disabled) => (
+    <button onClick={() => onRun(period)} disabled={disabled || busy[period]}
+      className="px-3 py-1 text-xs rounded-md border border-line text-muted hover:text-text hover:border-accent-blue disabled:opacity-40">
+      {busy[period] ? "Shuffling…" : label}
+    </button>
+  );
+  const shown = [["tune", "Tune"]];
+  if (checkRevealed) shown.push(["check", "Check"]);
+  return (
+    <Panel title="Coin-flip test" sub="real coin vs the same candles shuffled"
+      right={
+        <div className="flex gap-2">
+          {btn("tune", "Run on Tune")}
+          {btn("check", "Run on Check", !checkRevealed)}
+        </div>
+      }>
+      <p className="text-[11px] text-muted">
+        Takes the period's candles and puts them in random order 20 times. Every candle's size and the period's
+        overall rise or fall stay the same, but real trends are gone. If the strategy earns about as much on the
+        shuffled coins, its profit came from the coin's overall drift or from luck, not from spotting trends. The
+        blue dot is the real coin; the grey bar is the range of the shuffled ones.
+        {!checkRevealed && " The Check run unlocks once you reveal the check."}
+      </p>
+      <div className={`grid gap-6 ${shown.length > 1 ? "md:grid-cols-2" : ""}`}>
+        {shown.map(([period, name]) => {
+          const r = results[period];
+          return (
+            <div key={period} className="space-y-2">
+              <div className="text-[10px] uppercase tracking-wider text-muted">{name}</div>
+              {r ? (
+                <>
+                  {r.sig !== sig && (
+                    <div className="text-xs text-amber-400">Settings changed since this run. Run it again.</div>
+                  )}
+                  <FlipResult data={r.data} stale={r.sig !== sig} />
+                </>
+              ) : (
+                <p className="text-xs text-muted">
+                  {busy[period] ? "Shuffling and re-running the detector 20 times…" : "Not run yet."}
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+      <p className="text-[11px] text-muted">
+        Read the trade rows first. "Beats a lazy guess" often scores as high on shuffled coins: the answer key finds
+        "trends" in random data too, so that score alone isn't evidence.
+      </p>
+    </Panel>
   );
 }
 

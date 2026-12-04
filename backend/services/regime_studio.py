@@ -22,13 +22,24 @@ Three pieces:
 
 Colors are computed on the coin's FULL history, then cut to the dates on screen,
 so a candle's color never depends on where the view starts.
+
+Part 2 (same rules: Tune always, Check only once revealed in the UI, Holdout never):
+  4. TRADE IT: the colors run as the regime_trend strategy through the normal
+     backtest engine (long while Up, short while Down, flat while Sideways).
+     Because Sideways = flat, a both-sides run's long trades ARE the longs-only
+     run's trades (and the same for shorts), so one engine run gives all three.
+  5. COIN-FLIP TEST: shuffle the order of the candles (keeping each candle's size
+     and shape) to destroy any real trend, then re-run detector, answer key and a
+     quick trade count on 20 shuffled copies. Real must clearly beat the fakes.
+  6. DOES IT PREDICT?: average move over the next N candles after each color,
+     vs after any candle, with a noise band.
 """
 from __future__ import annotations
 
 import numpy as np
 import pandas as pd
 
-from services import market_data
+from services import market_data, risk_config
 from services.quant_metrics import _safe
 from services.strategies import trend_regimes as tr
 
@@ -41,6 +52,9 @@ DEFAULT_CHECK_START = 1730851200     # Nov 06, 2024 00:00 UTC
 DEFAULT_HOLDOUT_START = 1762387200   # Nov 06, 2025 00:00 UTC (= the sealed ANN BTC holdout)
 MAX_VIEW_BARS = 40000                # candles sent to the chart at once
 MIN_SCORE_BARS = 50
+DEFAULT_FWD = 24                     # "does it predict?": candles ahead
+FAKE_RUNS = 20                       # coin-flip test: shuffled copies
+LIVE_HISTORY = 1000                  # candles a fresh live runner starts with (alerts_daemon)
 
 ANSWER_KNOBS = [
     {"key": "swing", "label": "Swing size", "default": 5.0, "min": 1.0, "max": 40.0, "step": 0.5,
@@ -272,6 +286,12 @@ def studio(symbol, timeframe, start, end, params=None) -> dict:
         "tune": _scores(det, ans, warm, max(warm, b1), bar_sec, times),
         "check": _scores(det, ans, max(warm, b1), max(warm, b1, b2), bar_sec, times),
     }
+    fwd = int(min(max(int(params.get("fwd") or DEFAULT_FWD), 1), 500))
+    predict = {
+        "fwd": fwd,
+        "tune": _predict(det, close, warm, max(warm, b1), fwd),
+        "check": _predict(det, close, max(warm, b1), max(warm, b1, b2), fwd),
+    }
 
     # View window (what's drawn), capped.
     lo = int(np.searchsorted(times, int(start))) if start is not None else 0
@@ -308,6 +328,7 @@ def studio(symbol, timeframe, start, end, params=None) -> dict:
         "detector": _segments(det_v),
         "answer": _segments(ans_v),
         "scores": scores,
+        "predict": predict,
     }
     if params.get("include_candles", True):
         # Columns, not one object per candle: ~40% smaller on the wire.
@@ -317,3 +338,252 @@ def studio(symbol, timeframe, start, end, params=None) -> dict:
             **{k: sl[k].astype(float).tolist() for k in ("open", "high", "low", "close")},
         }
     return result
+
+
+# --------------------------------------------------------------------------- #
+# Part 2 — Does it predict?
+# --------------------------------------------------------------------------- #
+def _predict(det: np.ndarray, close: np.ndarray, lo: int, hi: int, fwd: int) -> dict:
+    """Average % move over the next `fwd` candles after each color, vs after any candle,
+    on candles [lo, hi). The move must finish inside the period (no peeking past it).
+    `se_pct`: standard error of the gap, counting only ~n/fwd independent windows
+    (the windows overlap), so "noise" = the gap is within ±2 SE."""
+    end = hi - fwd
+    if end - lo < MIN_SCORE_BARS:
+        return {"too_few": True}
+    idx = np.arange(lo, end)
+    move = (close[idx + fwd] / close[idx] - 1.0) * 100.0
+    d = det[lo:end]
+    base = float(move.mean())
+    out = {"all": {"n": int(move.size), "avg_pct": _safe(base)}}
+    for v in (UP, SIDE, DOWN):
+        m = move[d == v]
+        if m.size < 10:
+            out[NAMES[v]] = {"n": int(m.size), "avg_pct": None, "edge_pct": None, "se_pct": None, "noise": True}
+            continue
+        se = float(m.std(ddof=1)) / np.sqrt(max(1.0, m.size / fwd))
+        edge = float(m.mean()) - base
+        out[NAMES[v]] = {"n": int(m.size), "avg_pct": _safe(float(m.mean())), "edge_pct": _safe(edge),
+                         "se_pct": _safe(se), "noise": bool(abs(edge) <= 2 * se),
+                         "up_share_pct": _safe(100.0 * float(np.mean(m > 0)))}
+    out["all"]["up_share_pct"] = _safe(100.0 * float(np.mean(move > 0)))
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Part 2 — Trade it (the real engine)
+# --------------------------------------------------------------------------- #
+VARIANTS = {"both": ("long", "short"), "long": ("long",), "short": ("short",)}
+
+
+def strategy_params(params: dict) -> dict:
+    """Studio settings -> regime_trend params (both sides on; variants are split after)."""
+    method = params.get("method") or tr.DEFAULT_METHOD
+    return {"method": method, **tr.method_params(method, params.get("knobs")),
+            "sides": {"long": True, "short": True}}
+
+
+def _trade_stats(pcts: np.ndarray, hours: np.ndarray, fee_side_pct: float) -> dict:
+    n = int(pcts.size)
+    if n == 0:
+        return {"n": 0}
+    wins, losses = pcts[pcts > 0], pcts[pcts <= 0]
+    cum = np.cumsum(pcts)
+    dip = float(np.max(np.maximum.accumulate(np.concatenate(([0.0], cum)))[1:] - cum))
+    # All-in growth: every trade with the whole account, after fees, compounded — the
+    # same units as holding the coin (sum_pct adds trades up; holding compounds).
+    growth = float(np.prod(1.0 + (pcts - 2 * fee_side_pct) / 100.0)) - 1.0
+    return {
+        "n": n,
+        "sum_pct": _safe(float(pcts.sum())),
+        "after_fees_pct": _safe(float(pcts.sum()) - n * 2 * fee_side_pct),
+        "all_in_growth_pct": _safe(100.0 * growth),
+        "avg_pct": _safe(float(pcts.mean())),
+        "win_rate": _safe(100.0 * wins.size / n),
+        "profit_factor": _safe(float(wins.sum() / -losses.sum())) if losses.sum() < 0 else None,
+        "worst_dip_pct": _safe(dip),
+        "avg_hold_hours": _safe(float(hours.mean())),
+    }
+
+
+def trade_it(symbol, timeframe, start, end, params=None) -> dict:
+    """Run the colors as the regime_trend strategy through the normal engine, up to the
+    holdout. Trades are filed under the period they were ENTERED in. Numbers are sums of
+    trade % moves (slippage from Risk Settings included; 'after fees' subtracts the Risk
+    Settings fee on both sides of every trade) — position size doesn't enter."""
+    from services import portfolio_runner
+    from services.portfolio_runner import StrategySpec
+
+    params = params or {}
+    check_start = int(params.get("check_start") or DEFAULT_CHECK_START)
+    holdout_start = int(params.get("holdout_start") or DEFAULT_HOLDOUT_START)
+    sp = strategy_params(params)
+    broker = market_data.broker_for(symbol, timeframe)
+    if broker is None:
+        raise FileNotFoundError(f"No dataset for {symbol} {timeframe}.")
+    pres = portfolio_runner.run_portfolio(
+        [StrategySpec("regime_trend", symbol, timeframe, sp, 1, broker)],
+        end_time=holdout_start - 1, with_chart_data=False, per_strategy_only=True)
+    trades = pres["per_strategy"].get("regime_trend", {}).get("trades", [])
+
+    rc = risk_config.get()
+    fee_side = float(rc.get("fee_pct", 0.0))           # % per side
+    et = np.array([t["entry_time"] for t in trades], dtype=np.int64)
+    xt = np.array([t["exit_time"] for t in trades], dtype=np.int64)
+    side = np.array([t["side"] for t in trades])
+    pct = np.array([t["pnl_pct"] for t in trades], dtype=float)
+    hours = (xt - et) / 3600.0 if trades else np.zeros(0)
+
+    df = market_data.load_parquet(symbol, timeframe, broker)
+    times = df["time"].to_numpy(dtype=np.int64)
+    close = df["close"].to_numpy(dtype=float)
+    warm = tr.warmup_bars(sp["method"], sp)
+    b1 = int(np.searchsorted(times, check_start))
+    b2 = int(np.searchsorted(times, holdout_start))
+
+    def _hold(a, b):
+        return _safe((close[b - 1] / close[a] - 1.0) * 100.0) if b - a > 1 else None
+
+    periods = {}
+    for name, (lo_t, hi_t, a, b) in {"tune": (0, check_start, warm, b1),
+                                     "check": (check_start, holdout_start, max(warm, b1), b2)}.items():
+        in_p = (et >= lo_t) & (et < hi_t) if trades else np.zeros(0, bool)
+        periods[name] = {
+            "hold_pct": _hold(a, b),
+            "start_time": int(times[a]) if a < len(times) else None,
+            "end_time": int(times[b - 1]) if 0 < b <= len(times) else None,
+            **{v: _trade_stats(pct[in_p & np.isin(side, sides)], hours[in_p & np.isin(side, sides)], fee_side)
+               for v, sides in VARIANTS.items()},
+        }
+    return {
+        "periods": periods,
+        "trades": [[int(a), int(b), 1 if s == "long" else -1] for a, b, s in zip(et, xt, side)],
+        "costs": {"fee_pct_side": fee_side, "slippage_bps": float(rc.get("slippage_bps", 0.0))},
+        "strategy_params": sp,
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Part 2 — Coin-flip test (shuffled candles)
+# --------------------------------------------------------------------------- #
+def _shuffled(df: pd.DataFrame, a: int, b: int, seed: int) -> pd.DataFrame:
+    """Candles [a, b) put in random order, keeping each candle's own move and shape
+    (gap from the previous close, close-to-close move, wick sizes). Any trend in that
+    stretch is destroyed; how wild the coin is stays the same. Candles before `a`
+    stay real (they're the history the detector warms up on)."""
+    o = df["open"].to_numpy(float); h = df["high"].to_numpy(float)
+    l = df["low"].to_numpy(float); c = df["close"].to_numpy(float)
+    first = max(a, 1)
+    prev = c[first - 1:b - 1]
+    seg = slice(first, b)
+    ret, gap = c[seg] / prev, o[seg] / prev
+    hi_r, lo_r = h[seg] / c[seg], l[seg] / c[seg]
+    order = np.random.default_rng(seed).permutation(b - first)
+    new_c = c[first - 1] * np.cumprod(ret[order])
+    new_prev = np.concatenate(([c[first - 1]], new_c[:-1]))
+    out = df.iloc[:b].copy()
+    out.iloc[first:b, out.columns.get_loc("close")] = new_c
+    out.iloc[first:b, out.columns.get_loc("open")] = new_prev * gap[order]
+    out.iloc[first:b, out.columns.get_loc("high")] = new_c * hi_r[order]
+    out.iloc[first:b, out.columns.get_loc("low")] = new_c * lo_r[order]
+    return out
+
+
+def _quick_trade_sums(open_: np.ndarray, close: np.ndarray, det: np.ndarray, warm: int, a: int, b: int) -> dict:
+    """Sum of trade % moves per variant, before costs: signal at a candle's close, fill at
+    the next open (like the engine), trades entered in [a, b). The series ends at b, so
+    a trade still open there closes at the last close — same for real and fake."""
+    out = {}
+    for v, sides in VARIANTS.items():
+        tgt = np.zeros(b, dtype=np.int8)
+        if "long" in sides:
+            tgt[det[:b] == UP] = 1
+        if "short" in sides:
+            tgt[det[:b] == DOWN] = -1
+        tgt[:warm] = 0
+        total, n = 0.0, 0
+        for s, e, val in _runs(tgt):
+            if val == 0 or s < a or s + 1 >= b:
+                continue
+            entry = open_[s + 1]
+            exit_ = open_[e + 1] if e + 1 < b else close[b - 1]
+            total += val * (exit_ / entry - 1.0) * 100.0
+            n += 1
+        out[v] = {"sum_pct": _safe(total), "n": n}
+    return out
+
+
+def _one_world(df: pd.DataFrame, a: int, b: int, method: str, knobs: dict, ap: dict) -> dict:
+    """Detector + answer key + quick trades on candles [a, b) of `df` (history before a)."""
+    det, warm, _ = tr.detect(df, method, knobs)
+    close = df["close"].to_numpy(float)
+    sig = tr.normal_move(close)
+    ans = np.full(len(df), UNKNOWN, dtype=np.int8)
+    ans[a:b] = answer_key(close[a:b], ap["swing"], ap["trend"], sig[a:b])
+    lo = max(a, warm)
+    s = _scores(det, ans, lo, b, 3600.0, df["time"].to_numpy(np.int64))
+    d = det[lo:b]
+    return {
+        "trend_share_pct": _safe(100.0 * float(np.mean(d != SIDE))) if d.size else None,
+        "gain_pts": s.get("gain_pts"),
+        "trades": _quick_trade_sums(df["open"].to_numpy(float), close, det, warm, lo, b),
+    }
+
+
+def coin_flip(symbol, timeframe, start, end, params=None) -> dict:
+    """Real coin vs FAKE_RUNS shuffled copies of the same period (Tune, or Check)."""
+    params = params or {}
+    method = params.get("method") or tr.DEFAULT_METHOD
+    knobs = tr.method_params(method, params.get("knobs"))
+    ap = _answer_params(params.get("answer"))
+    check_start = int(params.get("check_start") or DEFAULT_CHECK_START)
+    holdout_start = int(params.get("holdout_start") or DEFAULT_HOLDOUT_START)
+    period = params.get("period") or "tune"
+    runs = int(min(max(int(params.get("runs") or FAKE_RUNS), 5), 50))
+
+    df = market_data.load_parquet(symbol, timeframe).reset_index(drop=True)
+    times = df["time"].to_numpy(np.int64)
+    b1 = int(np.searchsorted(times, check_start))
+    b2 = int(np.searchsorted(times, holdout_start))
+    a, b = (0, b1) if period == "tune" else (b1, b2)
+    if b - a < tr.VOL_WINDOW * 3:
+        raise ValueError(f"Too few candles in the {period} period for this test.")
+
+    real = _one_world(df.iloc[:b].reset_index(drop=True), a, b, method, knobs, ap)
+    fakes = [_one_world(_shuffled(df, a, b, seed), a, b, method, knobs, ap) for seed in range(runs)]
+
+    def _summary(get):
+        vals = np.array([x for x in (get(f) for f in fakes) if x is not None], dtype=float)
+        r = get(real)
+        if r is None or vals.size == 0:
+            return None
+        return {"real": _safe(r), "fake_min": _safe(float(vals.min())), "fake_median": _safe(float(np.median(vals))),
+                "fake_max": _safe(float(vals.max())), "real_beats": int(np.sum(r > vals)), "runs": int(vals.size)}
+
+    return {
+        "period": period, "runs": runs,
+        # first candle actually tested (the detector's warm-up comes off the Tune start)
+        "start_time": int(times[min(max(a, tr.warmup_bars(method, knobs)), b - 1)]), "end_time": int(times[b - 1]),
+        "trend_share": _summary(lambda w: w["trend_share_pct"]),
+        "gain_pts": _summary(lambda w: w["gain_pts"]),
+        "trades": {v: _summary(lambda w, v=v: w["trades"][v]["sum_pct"]) for v in VARIANTS},
+        "real_trade_counts": {v: real["trades"][v]["n"] for v in VARIANTS},
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Part 2 — Live check (live part vs backtest part, candle by candle)
+# --------------------------------------------------------------------------- #
+def live_check_run(symbol, timeframe, start, end, params=None) -> dict:
+    from services import live_check
+    from services.strategies.regime_trend import RegimeTrendStrategy
+
+    sp = strategy_params(params or {})
+    res = live_check.check_strategy("regime_trend", symbol, timeframe, sp, bars=3000)
+    need = int(RegimeTrendStrategy(sp).warmup_bars())
+    res["history_needed"] = need
+    res["history_note"] = (
+        f"These settings need {need:,} candles of history to warm up, but a fresh live runner "
+        f"starts with {LIVE_HISTORY:,}. Its first signals after a fresh start may differ."
+        if need > LIVE_HISTORY else "")
+    return res
