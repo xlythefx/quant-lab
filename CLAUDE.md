@@ -236,6 +236,15 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 > real `test-signal` EXIT_LONG on the KAVA rule: HTTP 200, reached Key1 only, nothing open to close.
 > - Backup before: `/root/quantlab-backups/live_alerts.json.20261204-before-ict-bybit`.
 >   Undo = delete the 11 `- Nexa Bybit` rules.
+> - **Since Dec 09, 2026 they read BYBIT's futures prices** (symbol `BYBIT.<SYM>.P`, see "Bybit
+>   futures live feed"). Until then they read Binance spot like the `- Nexa Main` ones, so the
+>   Bybit account traded signals from a chart it doesn't trade on, and spot's coarse ticks
+>   (KAVA 0.0001 ≈ 0.45%) hid most sweeps. Feed code copied to 191 at 07:01 UTC (commit
+>   `d59b65a`, snapshot `/root/quantlab-backups/manual-20261209-065201-before-bybit-feed`, which
+>   also holds the rules file and live_state). 10 rules PATCHed at 07:06 UTC; ATOM was in a trade,
+>   so a one-shot `/root/ql_atom_switch.py` (log `/root/ql-atom-switch.log`) switches it after
+>   that trade's exit. The `- Nexa Main` (Binance) rules still read Binance SPOT.
+>   Undo = PATCH each back to the plain symbol (it restarts flat: only while it holds nothing).
 >
 > **ORB Matnifog V2 → Nexa staging MAIN feed, for "Account 7" (added Dec 09, 2026, RUNNING since
 > 06:33 UTC).** `orb_matnifog_v2` = V1 with `sides` defaulting to short only (the user's call after
