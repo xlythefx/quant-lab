@@ -29,6 +29,8 @@ FAKE_PAIRS = {
 
 # Trading Bybit linear perps (live feed for BYBIT.<SYM>.P rules).
 FAKE_BYBIT_PERPS = {"BTCUSDT", "SOLUSDT", "KAVAUSDT", "LTCUSDT"}
+# Trading Binance USDT-M perps (live feed for <SYM>.P rules).
+FAKE_BINANCE_PERPS = {"BTCUSDT", "SOLUSDT", "KAVAUSDT", "LTCUSDT"}
 
 
 def _blocked(*_a, **_k):
@@ -53,6 +55,8 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(live_symbols, "_cache", {"pairs": None, "expires": 0.0, "source": ""})
     monkeypatch.setattr(live_symbols, "_fetch_bybit_linear", lambda: set(FAKE_BYBIT_PERPS))
     monkeypatch.setattr(live_symbols, "_bybit_cache", {"pairs": None, "expires": 0.0})
+    monkeypatch.setattr(live_symbols, "_fetch_binance_perps", lambda: set(FAKE_BINANCE_PERPS))
+    monkeypatch.setattr(live_symbols, "_binance_perp_cache", {"pairs": None, "expires": 0.0})
 
     # No TradeStation CSVs unless a test creates one.
     monkeypatch.setattr(ts_csv_stream, "ROOT", tmp_path / "tradestation")

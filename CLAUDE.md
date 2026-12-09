@@ -120,6 +120,22 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
   state key, so it restarts FLAT and forgets an open trade: switch a rule only while it holds
   nothing. Why: the ICT `- Nexa Bybit` rules computed their signals on Binance spot while
   trading Bybit futures, so they matched neither Bybit's chart nor TradingView's Bybit alerts.
+- **Binance futures live feed (built Dec 09, 2026; NO rule uses it yet, not deployed to 191).**
+  A rule whose symbol is `<SYM>.P` (the research name for a Binance USDT-M perp, e.g.
+  `KAVAUSDT.P`) reads Binance's futures prices: REST warm-up and backfill from
+  `fapi.binance.com/fapi/v1/klines` (`binance_stream.fetch_closed_futures_klines`), live bars
+  from `BinanceFuturesKlineStream`. Eligibility = a TRADING PERPETUAL per fapi exchangeInfo
+  (`live_symbols.is_binance_perp`); broker saved as `binance`; the webhook sends the plain
+  name (`KAVAUSDT.P` → `KAVAUSDT`). **The websocket is under `/market`**:
+  `wss://fstream.binance.com/market/stream?streams=<sym>@kline_<tf>/<sym>@markPrice`. The
+  old `wss://fstream.binance.com/ws/...` (and `/public/ws`) still accept the connection but
+  send nothing (checked from 191), so a rule on it would sit "connected" and blind. Futures
+  pushes a kline only when it changes, so thin coins go quiet for 30-45 s even at busy hours
+  (UMA, IOTX). That is why the stream also takes the mark price, which comes every 3 s and is
+  used only as a sign of life. A socket silent for 60 s is closed and reopened, and the
+  reconnect backfills. All 11 ICT coins are Binance perps. Moving the Binance ICT rules =
+  change each symbol to `<SYM>.P` while it holds nothing (same state-key reset as Bybit),
+  after a `code` deploy. Ask the user first.
 - **RULE: a live rule reads the prices of the exchange it sends to (the user, Dec 09, 2026).**
   The webhook URL decides the feed: Bybit webhook → Bybit data, MEXC webhook → MEXC data,
   Binance webhook → Binance data. Never let one exchange's rule run on another exchange's
@@ -128,7 +144,7 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
   | Sends to | Symbol | Live feed today |
   |---|---|---|
   | Bybit (`/bybit_webhook`, `/bybit_*_webhook`) | `BYBIT.<SYM>.P` | Bybit USDT perp — built |
-  | Binance (`/binance_webhook`, `/binance_*_webhook`) | `<SYM>` | Binance **spot** (the only Binance feed; the bots trade USDT-M futures, and a Binance futures feed `<SYM>.P` is not built) |
+  | Binance (`/binance_webhook`, `/binance_*_webhook`) | `<SYM>` today; `<SYM>.P` once moved | Every Binance rule still reads Binance **spot**. The bots trade USDT-M futures, and the futures feed (`<SYM>.P`) is built but not deployed and no rule uses it yet (Dec 09, 2026) |
   | MEXC (`/mexc_webhook`) | `MEXC.<SYM>.P` | **not built**: build a MEXC feed (same shape as `bybit_stream.py`) before deploying a MEXC rule |
   A feed that doesn't exist yet is built first (REST warm-up + websocket, wired through
   `price_feeds.py`, `live_symbols.is_live_eligible`, `socket_manager`), never substituted

@@ -10,7 +10,8 @@ def test_plain_binance_spot_pairs_are_eligible():
 
 
 def test_research_and_unknown_symbols_are_not_eligible():
-    for sym in ("MEXC.SOLUSDT", "BYBIT.LTCUSDT", "SOLUSDT.P", "MEXC.LTCUSDT.P"):
+    # SOLUSDT.P is a Binance futures name since Dec 09, 2026 (test_binance_futures_feed.py).
+    for sym in ("MEXC.SOLUSDT", "BYBIT.LTCUSDT", "MEXC.LTCUSDT.P"):
         ok, reason = is_live_eligible(sym)
         assert not ok and "research symbol" in reason, sym
     for sym in ("ES", "NQ", "CL", "GC", "FOOUSDT"):

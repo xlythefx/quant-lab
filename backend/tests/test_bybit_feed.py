@@ -21,7 +21,7 @@ Q = 900  # 15m
 def test_bybit_perp_names_map_to_the_exchange_symbol():
     assert bybit_perp_base("BYBIT.KAVAUSDT.P") == "KAVAUSDT"
     assert bybit_perp_base(" bybit.kavausdt.p ") == "KAVAUSDT"
-    for other in ("KAVAUSDT", "BYBIT.KAVAUSDT", "KAVAUSDT.P", "MEXC.KAVAUSDT.P", ""):
+    for other in ("KAVAUSDT", "BYBIT.KAVAUSDT", "KAVAUSDT.P", "MEXC.KAVAUSDT.P", ""):  # KAVAUSDT.P = Binance
         assert bybit_perp_base(other) is None, other
     assert webhook_symbol("BYBIT.KAVAUSDT.P") == "KAVAUSDT"
     assert webhook_symbol("SOLUSDT") == "SOLUSDT"
@@ -36,7 +36,7 @@ def test_trading_bybit_perps_are_live_eligible():
     ok, reason = is_live_eligible("BYBIT.FOOUSDT.P", "15m")
     assert not ok and "not a trading Bybit USDT perpetual" in reason
     # Other research names are still refused.
-    for sym in ("BYBIT.LTCUSDT", "SOLUSDT.P", "MEXC.LTCUSDT.P"):
+    for sym in ("BYBIT.LTCUSDT", "MEXC.LTCUSDT.P"):
         assert not is_live_eligible(sym)[0], sym
 
 

@@ -19,6 +19,7 @@ Resilience:
 import json
 import time
 import logging
+import threading
 from typing import Callable, Dict
 
 import requests
@@ -34,6 +35,16 @@ _MAX_BACKOFF_SECONDS = 60
 _STABLE_MSG_THRESHOLD = 5   # consecutive good messages before backoff resets
 
 BINANCE_KLINES_URL = "https://api.binance.com/api/v3/klines"
+# USDT-M futures (Dec 09, 2026): rules whose symbol is <SYM>.P read these instead of spot.
+BINANCE_FUTURES_KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
+# Futures market streams live under /market. The old wss://fstream.binance.com/ws/...
+# still accepts the connection but sends NOTHING (checked from 191 on Dec 09, 2026).
+BINANCE_FUTURES_WS_BASE = "wss://fstream.binance.com/market"
+# Futures pushes a kline only when it changes: thin coins go quiet for 30-45 s even in busy
+# hours (UMA, IOTX on Dec 09). The mark price is pushed every 3 s regardless, so the stream
+# also subscribes to it, and a minute with no frame at all means the socket is dead.
+_FUTURES_SILENT_SECONDS = 60
+_WATCHDOG_EVERY = 15
 
 
 def fetch_closed_klines(symbol: str, timeframe: str, limit: int = 500,
@@ -41,11 +52,26 @@ def fetch_closed_klines(symbol: str, timeframe: str, limit: int = 500,
     """Recent CLOSED klines from Binance spot public REST, oldest first, as the
     same candle dicts the websocket emits (isClosed=True). The still-forming
     bar is dropped. `start_time` (epoch s) asks for bars opening at/after it."""
-    params = {"symbol": symbol.upper(), "interval": timeframe,
+    return _fetch(BINANCE_KLINES_URL, symbol.upper(), symbol, timeframe, limit, start_time)
+
+
+def fetch_closed_futures_klines(symbol: str, timeframe: str, limit: int = 500,
+                                start_time: int | None = None) -> list[Dict]:
+    """The same from Binance USDT-M futures, for a <SYM>.P rule. Candles keep the
+    rule's symbol (SOLUSDT.P); Binance is asked for SOLUSDT."""
+    base = symbol.strip().upper()
+    if not base.endswith(".P"):
+        raise ValueError(f"{symbol} is not a Binance perp symbol (expected <SYM>.P)")
+    return _fetch(BINANCE_FUTURES_KLINES_URL, base[:-2], symbol, timeframe, limit, start_time)
+
+
+def _fetch(url: str, exchange_symbol: str, symbol: str, timeframe: str, limit: int,
+           start_time: int | None) -> list[Dict]:
+    params = {"symbol": exchange_symbol, "interval": timeframe,
               "limit": max(1, min(1000, int(limit)))}
     if start_time is not None:
         params["startTime"] = int(start_time) * 1000
-    r = requests.get(BINANCE_KLINES_URL, params=params, timeout=10)
+    r = requests.get(url, params=params, timeout=10)
     r.raise_for_status()
     now_ms = int(time.time() * 1000)
     out = []
@@ -165,3 +191,59 @@ class BinanceKlineStream(CandleStream):
             delay = min(_MAX_BACKOFF_SECONDS, 2 ** min(self._attempts, 6))
             log.info("[%s] reconnecting in %ds (attempt %d)", self._name(), delay, self._attempts)
             self._stop.wait(delay)
+
+
+class BinanceFuturesKlineStream(BinanceKlineStream):
+    """Binance USDT-M futures klines for a <SYM>.P rule (Dec 09, 2026). Same frames
+    and resilience as spot; the host and the stream name differ. Candles carry the
+    rule's symbol (SOLUSDT.P), so they land on the key the runner listens on.
+
+    It is a combined stream: the kline plus the mark price (every 3 s, only a sign of
+    life). A socket that sends nothing for a minute is closed and reopened (the reconnect
+    loop then backfills), since that is exactly how a retired futures address behaves."""
+
+    def __init__(self, symbol: str, timeframe: str, on_update: Callable[[Dict], None]):
+        super().__init__(symbol, timeframe, on_update)
+        self._last_msg = 0.0
+
+    def _url(self) -> str:
+        base = self.symbol.strip().upper()
+        if base.endswith(".P"):
+            base = base[:-2]
+        b = base.lower()
+        return f"{BINANCE_FUTURES_WS_BASE}/stream?streams={b}@kline_{self.timeframe}/{b}@markPrice"
+
+    def _on_message(self, ws, raw):
+        self._last_msg = time.time()
+        try:
+            data = json.loads(raw).get("data")
+        except Exception:
+            log.warning("[%s] unreadable frame: %.200s", self._name(), raw)
+            return
+        if isinstance(data, dict) and data.get("e") == "kline":
+            super()._on_message(ws, json.dumps(data))
+            return
+        self._stable_count += 1                  # mark price: alive, nothing to emit
+        if self._stable_count >= _STABLE_MSG_THRESHOLD:
+            self._attempts = 0
+            self._stable_count = 0
+
+    def _on_open(self, ws):
+        self._last_msg = time.time()
+        super()._on_open(ws)
+        threading.Thread(target=self._watchdog, args=(ws,), name=f"{self._name()}-watchdog",
+                         daemon=True).start()
+
+    def _watchdog(self, ws):
+        """Closes THIS socket when it has sent nothing for a minute."""
+        while not self._stop.wait(_WATCHDOG_EVERY):
+            if self._ws is not ws or not self.connected:
+                return
+            if time.time() - self._last_msg > _FUTURES_SILENT_SECONDS:
+                log.warning("[%s] no message for %ds — reconnecting", self._name(),
+                            _FUTURES_SILENT_SECONDS)
+                try:
+                    ws.close()
+                except Exception:
+                    pass
+                return
