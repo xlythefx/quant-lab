@@ -120,6 +120,19 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
   state key, so it restarts FLAT and forgets an open trade: switch a rule only while it holds
   nothing. Why: the ICT `- Nexa Bybit` rules computed their signals on Binance spot while
   trading Bybit futures, so they matched neither Bybit's chart nor TradingView's Bybit alerts.
+- **RULE: a live rule reads the prices of the exchange it sends to (the user, Dec 09, 2026).**
+  The webhook URL decides the feed: Bybit webhook → Bybit data, MEXC webhook → MEXC data,
+  Binance webhook → Binance data. Never let one exchange's rule run on another exchange's
+  prices, and when copying a rule to a second exchange (e.g. a `- Nexa Main` rule into a
+  `- Nexa Bybit` copy), change the symbol to that exchange's feed as well, not just the URL.
+  | Sends to | Symbol | Live feed today |
+  |---|---|---|
+  | Bybit (`/bybit_webhook`, `/bybit_*_webhook`) | `BYBIT.<SYM>.P` | Bybit USDT perp — built |
+  | Binance (`/binance_webhook`, `/binance_*_webhook`) | `<SYM>` | Binance **spot** (the only Binance feed; the bots trade USDT-M futures, and a Binance futures feed `<SYM>.P` is not built) |
+  | MEXC (`/mexc_webhook`) | `MEXC.<SYM>.P` | **not built**: build a MEXC feed (same shape as `bybit_stream.py`) before deploying a MEXC rule |
+  A feed that doesn't exist yet is built first (REST warm-up + websocket, wired through
+  `price_feeds.py`, `live_symbols.is_live_eligible`, `socket_manager`), never substituted
+  with another exchange's prices. Check this whenever a rule is created, copied or moved.
 - **Positions / Risk / Reconciliation** read the WAMP `sinegu_db` READ-ONLY
   (`WAMP_DB_*` in backend/.env, defaults localhost/root/''/sinegu_db) and fall back to
   labeled SIMULATED when WAMP is down. Alerts are stored in QuantLab only.
