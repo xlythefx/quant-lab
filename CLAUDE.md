@@ -253,11 +253,14 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 > {AVAX,GRT}USDT 5m - Nexa Main`: params `{}`, 20x, account `live`, alias **`ORB Matnifog V2 -
 > QuantLab`**, POST `https://api.nexastaging.com/binance_webhook`, secret via `secret_source` from
 > the ANN V3 BTC rule. That makes **43 rules**. They fire only 10:00-16:00 New York on weekdays.
+> **Alias renamed 07:07 UTC the same day to `ORB Matnifog(Short) - Quantlab`** (the user's name; rule names
+> unchanged). The TradingView copy will send `ORB Matnifog(Short) - TradingView`. Backup
+> `…/live_alerts.json.20261209-before-matnifog-short-rename`; test exit = Signal Log 12166, Account 7 only.
 > - V2 was hand-copied to 191 (strategy + test) and quantlab restarted at 06:31:29 UTC; all rules
 >   RUNNING by 06:32:03. Snapshot `/root/quantlab-backups/20261209-063113/`; rules backup
 >   `…/live_alerts.json.20261209-before-matnifog-v2`.
 > - Only the Binance demo account `Account 7 Demo - ORB Matnifog V2 (QuantLab)` (owner profile
->   "Account 7", plain user) takes it: its Strategy Routing list is just that alias. Checked with a
+>   "Account 7", plain user) takes it: its Strategy Routing list is just that alias (renamed with it). Checked with a
 >   real `test-signal` EXIT_SHORT on the AVAX rule: Signal Log 12163 on 182, reached Account 7 only,
 >   nothing open to close.
 > - Undo = delete the 2 rules (and clear Account 7's routing list on 182).
