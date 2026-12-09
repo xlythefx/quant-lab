@@ -109,6 +109,17 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
   server-side (`services/live/rule_validation.py`); status is honest (RUNNING / STARTING /
   STALE / ERROR / PAUSED). Webhook retries happen only when the request never connected
   (or 502/503) — never on timeouts. Tests: `cd backend; python -m pytest tests`.
+- **Bybit futures live feed (Dec 09, 2026).** A rule whose symbol is `BYBIT.<SYM>.P` (the
+  research name for a Bybit perp) reads Bybit's own USDT-perpetual prices: REST warm-up and
+  backfill from `api.bybit.com/v5/market/kline`, live bars from the public linear websocket
+  (`services/bybit_stream.py`, app-level ping every 20 s). Every other rule still reads Binance
+  spot. The switch is by symbol (`services/live/price_feeds.py`); eligibility = a Trading
+  linear perp per Bybit instruments-info (`live_symbols.is_bybit_perp`). The webhook still
+  sends the plain name (`webhook_symbol`: `BYBIT.KAVAUSDT.P` → `KAVAUSDT`, the `{{symbol}}`
+  token too), and the rule's broker is saved as `bybit`. Changing a rule's symbol changes its
+  state key, so it restarts FLAT and forgets an open trade: switch a rule only while it holds
+  nothing. Why: the ICT `- Nexa Bybit` rules computed their signals on Binance spot while
+  trading Bybit futures, so they matched neither Bybit's chart nor TradingView's Bybit alerts.
 - **Positions / Risk / Reconciliation** read the WAMP `sinegu_db` READ-ONLY
   (`WAMP_DB_*` in backend/.env, defaults localhost/root/''/sinegu_db) and fall back to
   labeled SIMULATED when WAMP is down. Alerts are stored in QuantLab only.

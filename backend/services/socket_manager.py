@@ -12,9 +12,10 @@ from threading import Lock
 from typing import Dict, Tuple
 
 from services.binance_stream import BinanceKlineStream
+from services.bybit_stream import BybitKlineStream
 from services.backtest_stream import BacktestStream
 from services.stream_base import CandleStream
-from services.live.live_symbols import is_live_eligible, is_binance_spot
+from services.live.live_symbols import is_live_eligible, is_binance_spot, bybit_perp_base
 from services.ts_csv_stream import TsCsvStream, _csv_path
 
 log = logging.getLogger(__name__)
@@ -80,7 +81,9 @@ class SocketManager:
                     f"no live feed for {symbol} {tf}: {reason} (live mode never replays history)")
             if is_binance_spot(symbol):
                 return BinanceKlineStream(symbol, tf, emit)
-            p = _csv_path(symbol, tf)   # eligible + not Binance => the TradeStation CSV exists
+            if bybit_perp_base(symbol):
+                return BybitKlineStream(symbol, tf, emit)
+            p = _csv_path(symbol, tf)   # eligible + not Binance/Bybit => the TradeStation CSV exists
             log.info("TsCsvStream [%s/%s]: watching %s", symbol, tf, p)
             return TsCsvStream(symbol, tf, emit, p)
         return BacktestStream(symbol, tf, emit, speed=speed,

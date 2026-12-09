@@ -36,7 +36,7 @@ _PATH = os.path.join(DATA_DIR, "live_alerts.json")
 _LOCK = Lock()
 
 _REQUIRED = ("name", "strategy_id", "symbol", "timeframe", "webhook_url", "secret", "strategy_alias")
-_VALID_BROKERS = ("binance", "tradestation")
+_VALID_BROKERS = ("binance", "bybit", "tradestation")
 _cache: list[dict] | None = None
 
 # Tokens available in a custom payload_template JSON string.
@@ -44,9 +44,12 @@ PAYLOAD_TOKENS = ("action", "symbol", "secret", "strategy", "leverage", "sent_at
 
 
 def _auto_broker(symbol: str) -> str:
-    """Binance if it's a tradable Binance spot pair, else TradeStation."""
+    """Bybit for a Bybit perp (BYBIT.<SYM>.P), Binance if it's a tradable Binance
+    spot pair, else TradeStation."""
     try:
-        from services.live.live_symbols import is_binance_spot
+        from services.live.live_symbols import bybit_perp_base, is_binance_spot
+        if bybit_perp_base(symbol):
+            return "bybit"
         return "binance" if is_binance_spot(symbol) else "tradestation"
     except Exception:
         return "binance"
@@ -97,7 +100,8 @@ def _coerce_rule(r: dict, *, fallback_index: int = 0) -> dict | None:
         # without the field are treated as demo. The old page ignores it.
         "account":          ("live" if str(r.get("account") or "").lower() == "live" else "demo"),
     }
-    if out["broker"] not in _VALID_BROKERS:
+    if out["broker"] not in _VALID_BROKERS or _auto_broker(symbol) == "bybit":
+        # A Bybit perp symbol can only mean the Bybit feed, whatever was stored.
         out["broker"] = _auto_broker(symbol)
     for k in _REQUIRED:
         if not out[k]:

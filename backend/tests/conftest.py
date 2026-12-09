@@ -27,6 +27,9 @@ FAKE_PAIRS = {
     "LTCUSDT": "USDT", "ETHBTC": "BTC", "BTCUSDC": "USDC",
 }
 
+# Trading Bybit linear perps (live feed for BYBIT.<SYM>.P rules).
+FAKE_BYBIT_PERPS = {"BTCUSDT", "SOLUSDT", "KAVAUSDT", "LTCUSDT"}
+
 
 def _blocked(*_a, **_k):
     raise RuntimeError("network access is blocked in tests")
@@ -48,6 +51,8 @@ def isolated(tmp_path, monkeypatch):
     # Fake exchangeInfo, fresh cache per test.
     monkeypatch.setattr(live_symbols, "_fetch_exchange_info", lambda: dict(FAKE_PAIRS))
     monkeypatch.setattr(live_symbols, "_cache", {"pairs": None, "expires": 0.0, "source": ""})
+    monkeypatch.setattr(live_symbols, "_fetch_bybit_linear", lambda: set(FAKE_BYBIT_PERPS))
+    monkeypatch.setattr(live_symbols, "_bybit_cache", {"pairs": None, "expires": 0.0})
 
     # No TradeStation CSVs unless a test creates one.
     monkeypatch.setattr(ts_csv_stream, "ROOT", tmp_path / "tradestation")

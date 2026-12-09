@@ -5,7 +5,8 @@ One runner per enabled rule ("deployment"). Keeps running as long as the Flask
 process is alive — no browser connection required. Each runner:
 
   1. checks the rule (rule_validation) — a bad rule is reported, never run;
-  2. WARMS UP from Binance REST before it listens to the live feed:
+  2. WARMS UP from its exchange's REST (Binance spot, or Bybit for BYBIT.<SYM>.P
+     rules) before it listens to the live feed:
        - saved state for this exact config -> restore it (open position
          included) and catch up only on the bars it hasn't seen yet;
        - no saved state -> replay recent history SILENTLY to warm the
@@ -39,9 +40,8 @@ import numpy as np
 from config import DATA_DIR, TIMEFRAME_SECONDS
 from services import live_alerter, live_alerts_config
 from services.atomic_io import atomic_write_json
-from services.binance_stream import fetch_closed_klines
 from services.live import live_store
-from services.live.live_symbols import is_binance_spot
+from services.live.price_feeds import fetch_closed_klines, has_rest_history
 from services.live.rule_validation import validate_rule
 from services.strategy_registry import get_strategy_class, list_strategies
 
@@ -54,7 +54,7 @@ _socket_manager = None
 _runners: dict[str, "_HeadlessRunner"] = {}
 
 _STATE_DIR = os.path.join(DATA_DIR, "live_state")
-HISTORY_MIN, HISTORY_MAX = 500, 1000   # warm-up bars fetched (1000 = one Binance request)
+HISTORY_MIN, HISTORY_MAX = 500, 1000   # warm-up bars fetched (1000 = one Binance / Bybit request)
 _GRACE_SECONDS = 90                    # STARTING (not STALE) this long after a (re)start
 _BACKFILL_PAGES = 10                   # max 1000-bar REST pages per backfill
 
@@ -157,7 +157,7 @@ class _HeadlessRunner:
             raise ValueError("; ".join(problems))
         self.strategy = get_strategy_class(self.strategy_id)(self.rule.get("params") or {})
         history = []
-        if is_binance_spot(self.symbol):
+        if has_rest_history(self.symbol):
             n = min(HISTORY_MAX, max(HISTORY_MIN, int(self.strategy.warmup_bars())))
             history = fetch_closed_klines(self.symbol, self.timeframe, limit=n)
         with self._lock:
@@ -315,7 +315,7 @@ class _HeadlessRunner:
     def _backfill(self, until: int | None = None):
         """Fetch closed bars after the last processed one (and before `until`)
         from REST and run them through _process (fresh/stale rule applies)."""
-        if not self._last_bar or not is_binance_spot(self.symbol):
+        if not self._last_bar or not has_rest_history(self.symbol):
             return
         for _ in range(_BACKFILL_PAGES):
             bars = fetch_closed_klines(self.symbol, self.timeframe, limit=1000,

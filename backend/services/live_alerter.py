@@ -34,6 +34,7 @@ from typing import Optional
 import httpx
 
 from services import event_bus, live_alerts_config
+from services.live.live_symbols import webhook_symbol
 from services.strategies.base import Signal
 
 log = logging.getLogger(__name__)
@@ -83,6 +84,9 @@ def _default_payload(rule: dict, action: str, symbol: str, sent_at: str) -> dict
 
 def build_payload(rule: dict, action: str, symbol: str, sent_at: Optional[str] = None) -> dict:
     sent_at = sent_at or sent_at_now()
+    # The broker gets the exchange's own name: a Bybit perp rule reads BYBIT.SOLUSDT.P
+    # but sends SOLUSDT (the {{symbol}} token too).
+    symbol = webhook_symbol(symbol)
     template = rule.get("payload_template")
     if not template:
         return _default_payload(rule, action, symbol, sent_at)

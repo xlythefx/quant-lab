@@ -1,14 +1,19 @@
 """
 Which symbols may run LIVE (real webhooks) — one helper, used everywhere.
 
-Live = Binance spot klines over a websocket. A symbol is live-eligible when it
-is a TRADING spot pair on Binance, per the public exchangeInfo endpoint (cached
-in memory ~6h; if Binance can't be reached we fall back to the small curated
-catalog in data/assets/binance.json and try again in a few minutes).
+Live = exchange klines over a websocket, from one of two feeds:
+  - Binance spot (the default): a plain name such as SOLUSDT, live-eligible when it
+    is a TRADING spot pair per the public exchangeInfo endpoint (cached in memory
+    ~6h; if Binance can't be reached we fall back to the small curated catalog in
+    data/assets/binance.json and try again in a few minutes).
+  - Bybit USDT perpetual (since Dec 09, 2026): QuantLab's research name for a Bybit
+    perp, BYBIT.SOLUSDT.P (the Downloads page / data/bybit_perp/ naming), live-
+    eligible when SOLUSDT is a Trading linear perpetual per Bybit instruments-info.
+    Webhooks still carry the exchange's own name (SOLUSDT): webhook_symbol().
 
 NOT live-eligible on the server:
-  - research names with an exchange prefix / perp suffix (MEXC.*, BYBIT.*, *.P)
-    — there's no live feed for them here;
+  - other research names with an exchange prefix / perp suffix (MEXC.*, *.P on
+    Binance, BYBIT.* spot) — there's no live feed for them here;
   - CME futures (ES/NQ/CL/GC) — UNLESS a TradeStation CSV feed file actually
     exists for them (only true on the Windows dev box).
 
@@ -28,12 +33,27 @@ import requests
 log = logging.getLogger(__name__)
 
 EXCHANGE_INFO_URL = "https://api.binance.com/api/v3/exchangeInfo"
+BYBIT_INSTRUMENTS_URL = "https://api.bybit.com/v5/market/instruments-info"
 _TTL_SECONDS = 6 * 3600          # a good exchangeInfo answer is trusted this long
 _RETRY_AFTER_FAIL = 300          # after a failed fetch, try again in 5 min
 _PLAIN = re.compile(r"^[A-Z0-9]{2,20}$")   # SOLUSDT yes; MEXC.SOLUSDT / SOLUSDT.P no
+_BYBIT_PERP = re.compile(r"^BYBIT\.([A-Z0-9]{2,20})\.P$")   # BYBIT.SOLUSDT.P -> SOLUSDT
 
 _lock = Lock()
 _cache: dict = {"pairs": None, "expires": 0.0, "source": ""}
+_bybit_cache: dict = {"pairs": None, "expires": 0.0}
+
+
+def bybit_perp_base(symbol: str) -> str | None:
+    """'BYBIT.SOLUSDT.P' -> 'SOLUSDT' (the name Bybit knows); None for anything else."""
+    m = _BYBIT_PERP.match((symbol or "").strip().upper())
+    return m.group(1) if m else None
+
+
+def webhook_symbol(symbol: str) -> str:
+    """The symbol a webhook carries: the exchange's own name. A Bybit perp rule
+    reads BYBIT.SOLUSDT.P but tells the broker SOLUSDT; everything else as is."""
+    return bybit_perp_base(symbol) or symbol
 
 
 def _fetch_exchange_info() -> dict[str, str]:
@@ -86,6 +106,60 @@ def is_binance_spot(symbol: str) -> bool:
     return bool(_PLAIN.match(s)) and s in binance_spot_pairs()
 
 
+def _fetch_bybit_linear() -> set[str]:
+    """Every Trading Bybit USDT linear perpetual (instruments-info is paginated)."""
+    out: set[str] = set()
+    cursor = ""
+    for _ in range(20):
+        params = {"category": "linear", "limit": 1000}
+        if cursor:
+            params["cursor"] = cursor
+        r = requests.get(BYBIT_INSTRUMENTS_URL, params=params, timeout=10)
+        r.raise_for_status()
+        body = r.json()
+        if body.get("retCode") != 0:
+            raise ValueError(f"Bybit instruments-info retCode {body.get('retCode')}: {body.get('retMsg')}")
+        result = body.get("result") or {}
+        for s in result.get("list") or []:
+            if s.get("status") == "Trading" and s.get("contractType") == "LinearPerpetual":
+                out.add(str(s["symbol"]).upper())
+        cursor = result.get("nextPageCursor") or ""
+        if not cursor:
+            break
+    if not out:
+        raise ValueError("instruments-info listed no Trading linear perpetuals")
+    return out
+
+
+def bybit_linear_pairs() -> set[str] | None:
+    """Trading Bybit linear perps (cached ~6h). On a failed fetch the last good
+    list is kept; None when Bybit has never answered since startup."""
+    now = time.time()
+    with _lock:
+        if _bybit_cache["pairs"] is not None and now < _bybit_cache["expires"]:
+            return _bybit_cache["pairs"]
+        previous = _bybit_cache["pairs"]
+    try:
+        pairs, ttl = _fetch_bybit_linear(), _TTL_SECONDS
+    except Exception as e:
+        log.warning("[live_symbols] Bybit instruments-info fetch failed (%s)", e)
+        pairs, ttl = previous, _RETRY_AFTER_FAIL
+    with _lock:
+        _bybit_cache.update(pairs=pairs, expires=now + ttl)
+    return pairs
+
+
+def is_bybit_perp(symbol: str) -> bool:
+    """BYBIT.<SYM>.P whose <SYM> is a Trading Bybit linear perpetual. While Bybit
+    has never answered, a well-formed name is accepted: its feed is still a real
+    websocket (never a replay), and an unknown name simply gets no bars."""
+    base = bybit_perp_base(symbol)
+    if not base:
+        return False
+    pairs = bybit_linear_pairs()
+    return True if pairs is None else base in pairs
+
+
 def _ts_csv_exists(symbol: str, timeframe: str | None) -> bool:
     """A TradeStation live CSV for this symbol (and timeframe, when given) is on disk."""
     try:
@@ -107,11 +181,17 @@ def is_live_eligible(symbol: str, timeframe: str | None = None) -> tuple[bool, s
         return False, "symbol is required"
     if is_binance_spot(s):
         return True, f"{s} is a trading Binance spot pair"
+    base = bybit_perp_base(s)
+    if base:
+        if is_bybit_perp(s):
+            return True, f"{base} is a trading Bybit USDT perpetual"
+        return False, f"{base} is not a trading Bybit USDT perpetual — there is no live feed for {s}"
     if _ts_csv_exists(s, timeframe):
         return True, f"{s} has a TradeStation CSV live feed on this machine"
     if not _PLAIN.match(s):
         return False, (f"{s} is a research symbol (exchange prefix / .P perp suffix) — live runs "
-                       f"only on plain Binance spot pairs such as SOLUSDT")
+                       f"only on plain Binance spot pairs such as SOLUSDT, or Bybit perps as "
+                       f"BYBIT.SOLUSDT.P")
     return False, f"{s} is not a trading Binance spot pair — there is no live feed for it on this server"
 
 
