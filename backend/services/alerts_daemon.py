@@ -8,7 +8,9 @@ process is alive — no browser connection required. Each runner:
   2. WARMS UP from its exchange's REST (Binance spot, or Bybit for BYBIT.<SYM>.P
      rules) before it listens to the live feed:
        - saved state for this exact config -> restore it (open position
-         included) and catch up only on the bars it hasn't seen yet;
+         included) and catch up only on the bars it hasn't seen yet. The same
+         holds when only the price feed of the same coin changed (ATOMUSDT ->
+         BYBIT.ATOMUSDT.P / ATOMUSDT.P): the open trade is kept (Dec 09, 2026);
        - no saved state -> replay recent history SILENTLY to warm the
          indicators, then FORCE FLAT (the replay may have "opened" a
          historical trade that was never sent to the broker);
@@ -41,6 +43,7 @@ from config import DATA_DIR, TIMEFRAME_SECONDS
 from services import live_alerter, live_alerts_config
 from services.atomic_io import atomic_write_json
 from services.live import live_store
+from services.live.live_symbols import webhook_symbol
 from services.live.price_feeds import fetch_closed_klines, has_rest_history
 from services.live.rule_validation import validate_rule
 from services.strategy_registry import get_strategy_class, list_strategies
@@ -215,6 +218,13 @@ class _HeadlessRunner:
             return None
         if not isinstance(saved, dict) or not isinstance(saved.get("state"), dict):
             return None
+        if saved.get("key") != self._key and self._is_feed_switch(saved):
+            pos = saved["state"].get("pos")
+            held = f" and its open {'LONG' if pos > 0 else 'SHORT'} position" if pos else ""
+            self._activity("info", f"price feed changed from {saved['symbol']} to {self.symbol}; "
+                                   f"kept the saved state{held}, continuing on the new feed")
+            saved["key"] = self._key
+            return saved
         if saved.get("key") != self._key:
             pos = saved["state"].get("pos")
             if pos:
@@ -224,6 +234,18 @@ class _HeadlessRunner:
                                ok=False)
             return None
         return saved
+
+    def _is_feed_switch(self, saved: dict) -> bool:
+        """Saved state from this same rule on the same coin, where only the price feed
+        changed (Dec 09, 2026): ATOMUSDT -> BYBIT.ATOMUSDT.P or ATOMUSDT.P. Its open
+        trade is carried over (and later exited on the new feed) instead of being
+        forgotten. Any other change (strategy, timeframe, params, coin) still starts flat."""
+        old = str(saved.get("symbol") or "").strip()
+        if not old or old.upper() == str(self.symbol).strip().upper():
+            return False
+        if webhook_symbol(old).upper() != webhook_symbol(self.symbol).upper():
+            return False
+        return saved.get("key") == state_key({**self.rule, "symbol": old})
 
     def _save(self):
         try:
