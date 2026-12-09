@@ -133,9 +133,16 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
   pushes a kline only when it changes, so thin coins go quiet for 30-45 s even at busy hours
   (UMA, IOTX). That is why the stream also takes the mark price, which comes every 3 s and is
   used only as a sign of life. A socket silent for 60 s is closed and reopened, and the
-  reconnect backfills. All 11 ICT coins are Binance perps. Moving the Binance ICT rules =
-  change each symbol to `<SYM>.P` while it holds nothing (same state-key reset as Bybit),
-  after a `code` deploy. Ask the user first.
+  reconnect backfills. All 22 coins of the Binance rules are Binance perps. Moving a rule =
+  PATCH its symbol to `<SYM>.P`. **Not moved yet: the user, Dec 09, 2026, "don't move them yet".**
+  Ask first. The 7 Pixel Alpha Sub-master rules trade real money: leave them unless told.
+- **A feed switch keeps the open trade (commit `ec7c7fa`, Dec 09, 2026).** When a rule's symbol
+  changes only in its feed, the saved state and open position are carried over. That means the
+  same coin and the same webhook symbol (`ATOMUSDT` ↔ `ATOMUSDT.P` ↔ `BYBIT.ATOMUSDT.P`) with the
+  same strategy, timeframe and params. The trade is then exited on the new feed's prices
+  (`_HeadlessRunner._is_feed_switch`; activity: "price feed changed from X to Y; kept…"). Any other
+  change still starts flat. This matters for ANN, which is never flat: it exits and reverses on
+  the same bar. Before this, a switch had to wait until the rule held nothing.
 - **RULE: a live rule reads the prices of the exchange it sends to (the user, Dec 09, 2026).**
   The webhook URL decides the feed: Bybit webhook → Bybit data, MEXC webhook → MEXC data,
   Binance webhook → Binance data. Never let one exchange's rule run on another exchange's
@@ -270,9 +277,11 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 >   Bybit account traded signals from a chart it doesn't trade on, and spot's coarse ticks
 >   (KAVA 0.0001 ≈ 0.45%) hid most sweeps. Feed code copied to 191 at 07:01 UTC (commit
 >   `d59b65a`, snapshot `/root/quantlab-backups/manual-20261209-065201-before-bybit-feed`, which
->   also holds the rules file and live_state). 10 rules PATCHed at 07:06 UTC; ATOM was in a trade,
->   so a one-shot `/root/ql_atom_switch.py` (log `/root/ql-atom-switch.log`) switches it after
->   that trade's exit. The `- Nexa Main` (Binance) rules still read Binance SPOT.
+>   also holds the rules file and live_state). 10 rules PATCHed at 07:06 UTC. ATOM was in a trade:
+>   its long exited at 11:30 UTC (EXIT_LONG to `/bybit_webhook`, 200), and the one-shot
+>   `/root/ql_atom_switch.py` (log `/root/ql-atom-switch.log`) PATCHed it at 11:31:35 UTC. **All 11
+>   read Bybit prices now.** The `- Nexa Main` (Binance) rules still read Binance SPOT (the user,
+>   Dec 09: don't move them to Binance futures yet).
 >   Undo = PATCH each back to the plain symbol (it restarts flat: only while it holds nothing).
 >
 > **ORB Matnifog V2 → Nexa staging MAIN feed, for "Account 7" (added Dec 09, 2026, RUNNING since
