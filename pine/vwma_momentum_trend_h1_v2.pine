@@ -19,9 +19,11 @@
 //
 // ALERTS — every order's comment is ONLY ever BUY / SELL / EXIT_LONG / EXIT_SHORT,
 // so either message works:
-//   a) The JSON we use, typed into the alert (one alert per coin, symbol typed):
-//      {"secret": "...", "action": "{{strategy.order.comment}}", "symbol": "BTCUSDT",
-//       "price": "{{close}}", "leverage": 20, "strategy": "VWMA Trend H1"}
+//   a) The universal JSON we use, the same message on every coin's alert:
+//      {"secret": "...", "strategy": "VWMA Trend H1", "leverage": "20",
+//       "action": "{{strategy.order.comment}}", "symbol": "{{ticker}}", "price": "{{close}}"}
+//      On a .P chart {{ticker}} is "BNBUSDT.P"; the Nexa Binance and Bybit bots drop the .P
+//      (Binance since Dec 10, 2026, staging first).
 //   b) {{strategy.order.alert_message}}: the script builds that same JSON from its
 //      Webhook settings below. Type the real secret there in TradingView, never in this file.
 //   Steps: create an alert on THIS strategy, Condition "Order fills only", one of the two
