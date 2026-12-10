@@ -120,7 +120,8 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
   state key, so it restarts FLAT and forgets an open trade: switch a rule only while it holds
   nothing. Why: the ICT `- Nexa Bybit` rules computed their signals on Binance spot while
   trading Bybit futures, so they matched neither Bybit's chart nor TradingView's Bybit alerts.
-- **Binance futures live feed (built Dec 09, 2026; NO rule uses it yet, not deployed to 191).**
+- **Binance futures live feed (built Dec 09, 2026; on 191 since Dec 10, 02:16 UTC).** Only the 3
+  `VWMA Trend H1 V2` rules use it (see the live rules below); every other Binance rule still reads spot.
   A rule whose symbol is `<SYM>.P` (the research name for a Binance USDT-M perp, e.g.
   `KAVAUSDT.P`) reads Binance's futures prices: REST warm-up and backfill from
   `fapi.binance.com/fapi/v1/klines` (`binance_stream.fetch_closed_futures_klines`), live bars
@@ -134,9 +135,13 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
   (UMA, IOTX). That is why the stream also takes the mark price, which comes every 3 s and is
   used only as a sign of life. A socket silent for 60 s is closed and reopened, and the
   reconnect backfills. All 22 coins of the Binance rules are Binance perps. Moving a rule =
-  PATCH its symbol to `<SYM>.P`. **Not moved yet: the user, Dec 09, 2026, "don't move them yet".**
-  Ask first. The 7 Pixel Alpha Sub-master rules trade real money: leave them unless told.
-- **A feed switch keeps the open trade (commit `ec7c7fa`, Dec 09, 2026).** When a rule's symbol
+  PATCH its symbol to `<SYM>.P`. **The older Nexa Binance rules are not moved yet: the user, Dec 09
+  and again Dec 10, 2026, "don't move them yet".** Ask first.
+  Deployed by hand-copying the 6 changed files (this feed + the feed-switch carry-over below) and a
+  restart at 02:16:16 UTC; 43/43 rules RUNNING by 02:17:21, no errors. Snapshot
+  `/root/quantlab-backups/manual-20261210-021004-before-binance-futures-feed` (the 6 old files, the
+  rules file and `live_state/`). The 7 Pixel Alpha Sub-master rules trade real money: leave them unless told.
+- **A feed switch keeps the open trade (commit `ec7c7fa`, Dec 09, 2026; on 191 since Dec 10).** When a rule's symbol
   changes only in its feed, the saved state and open position are carried over. That means the
   same coin and the same webhook symbol (`ATOMUSDT` ↔ `ATOMUSDT.P` ↔ `BYBIT.ATOMUSDT.P`) with the
   same strategy, timeframe and params. The trade is then exited on the new feed's prices
@@ -151,7 +156,7 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
   | Sends to | Symbol | Live feed today |
   |---|---|---|
   | Bybit (`/bybit_webhook`, `/bybit_*_webhook`) | `BYBIT.<SYM>.P` | Bybit USDT perp — built |
-  | Binance (`/binance_webhook`, `/binance_*_webhook`) | `<SYM>` today; `<SYM>.P` once moved | Every Binance rule still reads Binance **spot**. The bots trade USDT-M futures, and the futures feed (`<SYM>.P`) is built but not deployed and no rule uses it yet (Dec 09, 2026) |
+  | Binance (`/binance_webhook`, `/binance_*_webhook`) | `<SYM>.P` for new rules; older ones still `<SYM>` | Binance USDT-M futures for the 3 `VWMA Trend H1 V2` rules (Dec 10, 2026). Every older Binance rule still reads Binance **spot** (the user: not moved yet). The bots trade USDT-M futures |
   | MEXC (`/mexc_webhook`) | `MEXC.<SYM>.P` | **not built**: build a MEXC feed (same shape as `bybit_stream.py`) before deploying a MEXC rule |
   A feed that doesn't exist yet is built first (REST warm-up + websocket, wired through
   `price_feeds.py`, `live_symbols.is_live_eligible`, `socket_manager`), never substituted
@@ -302,6 +307,25 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 >   real `test-signal` EXIT_SHORT on the AVAX rule: Signal Log 12163 on 182, reached Account 7 only,
 >   nothing open to close.
 > - Undo = delete the 2 rules (and clear Account 7's routing list on 182).
+>
+> **VWMA Momentum (Trend) H1 V2 → Nexa staging MAIN feed, for "Account 10" (added Dec 10, 2026,
+> RUNNING since 02:18 UTC).** Three rules, `VWMA Trend H1 V2 {BNB,ZEC,S}USDT.P 1h - Nexa Main`:
+> strategy `vwma_momentum_trend_h1_v2`, params `{}` (longs only), 20x, account `live`, alias
+> **`VWMA Trend H1 - QuantLab`**, POST `https://api.nexastaging.com/binance_webhook`, secret via
+> `secret_source` from the ANN V3 BTC rule. The coins were the user's pick. They are the first rules
+> on **Binance futures prices** (`<SYM>.P`, the user: "use .P futures price"), so they warm up from
+> fapi and match the futures chart the account trades. That makes **46 rules**.
+> - Only the Binance demo account `Account 10 Demo - VWMA Trend H1 (QuantLab)` takes it (its routing
+>   list is just that alias). Its twin `Account 9 Demo - VWMA Trend H1 (TV)` takes the TradingView copy,
+>   `VWMA Trend H1`, from `pine/vwma_momentum_trend_h1_v2.pine` on the `BINANCE:<SYM>.P` 1h chart.
+> - Checked with a real `test-signal` EXIT_LONG on the BNB rule: Signal Log 12417 on 182, reached
+>   Account 10 only, nothing open to close.
+> - Starting state at the 02:00 UTC close: BNB and S held 4 closes above a rising VWMA (BUY expected at
+>   the 03:00 close), ZEC below a falling one (waits). TradingView's "Trade from" should be the hour
+>   the alerts are made, so the Pine starts flat like these rules.
+> - The S coin needed a Nexa asset: SUSDT #124 on 182 ($30 @ 20x, base 25000).
+> - Rules backup `/root/quantlab-backups/live_alerts.json.20261210-before-vwma-trend-h1`. Undo = delete
+>   the 3 rules (and clear Account 10's routing list on 182).
 
 - **Prod only: ubuntu-prod 191.218.162.171 → `lab.nexafamily.com`** (nginx basic auth,
   unit `quantlab.service`, port 6173). It is **NOT on staging 182** — no unit, no folder, no
