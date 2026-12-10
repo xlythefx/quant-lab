@@ -2,8 +2,9 @@
 // VWMA Momentum (Trend) H1 - V2 — TradingView port
 // Mirror of backend/services/strategies/vwma_momentum_trend_h1_v2.py (QuantLab id
 // vwma_momentum_trend_h1_v2), bar for bar with its live runner. Run it on a 1h chart.
-// Use the Binance SPOT chart (BINANCE:BTCUSDT) while the QuantLab rules read Binance spot,
-// so both sides see the same candles.
+// Use the same chart as the QuantLab rule reads: its VWMA Trend H1 rules read Binance
+// FUTURES since Dec 10, 2026 (BNBUSDT.P, ZECUSDT.P, SUSDT.P), so use BINANCE:BNBUSDT.P etc.
+// A rule on plain BNBUSDT reads Binance spot: then use BINANCE:BNBUSDT.
 //
 // THE RULE (every decision at a candle's CLOSE, filled at the next candle's open)
 //   VWMA    volume-weighted average of the last 120 closes (about 5 days on 1h).
@@ -27,10 +28,11 @@
 //   messages, Notifications -> Webhook URL -> the bot's webhook.
 //   The symbol is sent without ".P" (BTCUSDT.P -> BTCUSDT), like QuantLab's webhook.
 //
-// STARTING TOGETHER WITH QUANTLAB: a QuantLab live rule starts FLAT and buys on the first
-// candle where the rule holds. On its history this script may already be "long", so its
-// first alert could be an exit for a trade the account never had. Set "Trade from" to the
-// moment the QuantLab rules start: nothing trades before it, and both start flat.
+// STARTING FLAT: a QuantLab live rule starts FLAT and buys on the first candle where the
+// rule holds. On its history this script may already be "long", and then the account would
+// miss that whole trade and get an exit it never had. Set "Trade from" to the hour you
+// create the alerts: nothing trades before it, so the script starts flat too and buys on
+// the next close where the rule holds.
 //
 // COSTS: none set here (zero fees, zero slippage), like the research numbers.
 // =============================================================================
