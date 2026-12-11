@@ -254,6 +254,19 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 >   `…/live_state-20261210-before-ann-v3-retune/`. The sealed year (Nov 06, 2025 – Nov 06, 2026) has
 >   NOT been opened for these settings yet. ClickUp: [ANN Strategy V3: new live settings for BTC, ETH and BNB](https://app.clickup.com/t/1247yh254ux).
 >   Undo = close the open trades the same way, then PATCH back to `{anchor 1D, fade 18, vol 1, both sides}`.
+- **6 more coins, Dec 11, 2026, RUNNING since 12:01 UTC (the user: "deploy them even if they failed").**
+  - The rules are `ANN Strategy V3 {S,ZEC,DUSK,MTL,SAND,POL}USDT.P 15m - Nexa Main`, on Binance FUTURES prices.
+  - They post to the same nexastaging MAIN webhook as the 4 rules above, with the same alias, 25x and account `live`.
+  - Secret via `secret_source` = the BTC `- Nexa Main` rule, checked equal and never printed.
+  - Params: long only, volume 1x, anchor 1D. Fade per coin: S 13, ZEC 13, DUSK 12, MTL 18, SAND 19, POL 25.
+  - They come from the Dec 11 walk-forward (`docs/research/12112026-ann-v3-7-coins-walkforward.md`).
+  - Its one sealed-year run (futures, Nov 06, 2025 – Dec 11, 2026, 0.05%/order):
+    - S +17.0% and ZEC +166.0% made money.
+    - DUSK, MTL, SAND and POL lost 48–70%. BNB's live setting (long, 10) lost 48% there too.
+  - Nexa added coin settings for DUSK, MTL, SAND and POL the same day. Dannel 2 takes all 10 V3 coins.
+  - Backup: `/root/quantlab-backups/live_alerts.json.20261211-before-ann-v3-6-coins`. That makes **56 rules**.
+  - Test: one real EXIT_LONG per rule = Nexa Signal Log 12774–12779, "no long position to close".
+  - Undo = delete the 6 rules, after closing any open trade with a test-signal EXIT_LONG.
 >
 > **ANN Strategy V3 → Pixel Alpha SUB-MASTER (added Dec 11, 2026, RUNNING since 05:24 UTC, REAL MONEY).**
 > The user asked for the four V3 coins on the sub-master ("SUBMASTER only"), and said "still deploy" after
