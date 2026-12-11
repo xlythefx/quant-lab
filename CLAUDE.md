@@ -245,6 +245,34 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 >   to other strategies. The user wants Dima's master NOT to trade V3.
 > - A test BUY on BTCUSDT was sent at 09:48:58 UTC, Signal Log id 8328 on 182. It was kept
 >   on purpose.
+> - **Retuned Dec 10, 2026 at 08:16 UTC (the user's call, from the Dec 10 walk-forward).** BTC: longs
+>   only, fade 9. ETH and BNB: longs only, fade 10. Volume check stays 1×. RUNE is unchanged (both sides,
+>   fade 18): its shorts pay. Each changed rule's open trade was closed first with a real test-signal
+>   exit (BTC EXIT_SHORT, ETH EXIT_LONG, BNB EXIT_SHORT, all HTTP 200), because a params change starts
+>   a rule flat without sending its exit. Then the params were PATCHed. Backups:
+>   `/root/quantlab-backups/live_alerts.json.20261210-before-ann-v3-retune` and
+>   `…/live_state-20261210-before-ann-v3-retune/`. The sealed year (Nov 06, 2025 – Nov 06, 2026) has
+>   NOT been opened for these settings yet. ClickUp: [ANN Strategy V3: new live settings for BTC, ETH and BNB](https://app.clickup.com/t/1247yh254ux).
+>   Undo = close the open trades the same way, then PATCH back to `{anchor 1D, fade 18, vol 1, both sides}`.
+>
+> **ANN Strategy V3 → Pixel Alpha SUB-MASTER (added Dec 11, 2026, RUNNING since 05:24 UTC, REAL MONEY).**
+> The user asked for the four V3 coins on the sub-master ("SUBMASTER only"), and said "still deploy" after
+> being told V3 had not passed Nexa's deploy criteria yet (28–34 trades per coin on staging, ETH and RUNE in
+> loss, mostly on the pre-Dec-10 settings). Four rules, `ANN Strategy V3 {BTC,ETH,BNB,RUNE}USDT.P 15m - Pixel
+> Alpha Sub-master`, post to **`https://pixel-alpha.com/binance_submaster_webhook`**:
+> - Same `ann_v3` params as the `- Nexa Main` rules (BTC long only, fade 9; ETH + BNB long only, fade 10;
+>   RUNE both sides, fade 18; vol 1×; anchor 1D), 25x, account `live`, alias `ANN Strategy V3`.
+> - **Binance FUTURES prices** (`<SYM>.P`, the rule for new Binance rules). The Nexa Main V3 rules still read
+>   spot, so the two can differ by a bar now and then. Created flat (a new rule starts flat).
+> - Secret reused server-side (`secret_source` = the VWMA QNT sub-master rule), checked equal; never printed.
+> - Pixel Alpha files them as **"ANN Strategy V3 - QuantLab (Submaster)"**: its engine
+>   (`hooks.submaster_strategy`, sinegual-crypto `af9a2a6`, deployed Dec 11 05:22 UTC) maps the alias. Before
+>   that every sub-master signal was named VWMA's, so **a new strategy on the sub-master needs a line in
+>   Pixel Alpha's `SUBMASTER_STRATEGIES` before its rules are switched on.**
+> - Test: one real EXIT_LONG from the BTC rule at 05:24 UTC = Pixel Alpha Signal Log **2031**, "no long
+>   position to close" (the sub-master held no BTC). Backup:
+>   `/root/quantlab-backups/live_alerts.json.20261211-before-ann-v3-submaster`. That makes **50 rules**.
+>   Undo = delete the 4 rules (close any open sub-master ANN position first, with a test-signal exit).
 >
 > **ICT Asia Sandbox → Nexa staging MAIN feed, for Dannel 3 (added Dec 02, 2026, RUNNING
 > since 12:39 UTC).** Eleven rules, `ICT Asia Sandbox {SYM} 15m - Nexa Main`, on the 11 coins with
