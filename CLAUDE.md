@@ -120,8 +120,9 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
   state key, so it restarts FLAT and forgets an open trade: switch a rule only while it holds
   nothing. Why: the ICT `- Nexa Bybit` rules computed their signals on Binance spot while
   trading Bybit futures, so they matched neither Bybit's chart nor TradingView's Bybit alerts.
-- **Binance futures live feed (built Dec 09, 2026; on 191 since Dec 10, 02:16 UTC).** Only the 3
-  `VWMA Trend H1 V2` rules use it (see the live rules below); every other Binance rule still reads spot.
+- **Binance futures live feed (built Dec 09, 2026; on 191 since Dec 10, 02:16 UTC).** It is used by the 3
+  `VWMA Trend H1 V2` rules and, since Dec 11, 2026, by **every ANN Strategy V3 rule** (see the live rules
+  below). Every other Binance rule still reads spot.
   A rule whose symbol is `<SYM>.P` (the research name for a Binance USDT-M perp, e.g.
   `KAVAUSDT.P`) reads Binance's futures prices: REST warm-up and backfill from
   `fapi.binance.com/fapi/v1/klines` (`binance_stream.fetch_closed_futures_klines`), live bars
@@ -136,7 +137,8 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
   used only as a sign of life. A socket silent for 60 s is closed and reopened, and the
   reconnect backfills. All 22 coins of the Binance rules are Binance perps. Moving a rule =
   PATCH its symbol to `<SYM>.P`. **The older Nexa Binance rules are not moved yet: the user, Dec 09
-  and again Dec 10, 2026, "don't move them yet".** Ask first.
+  and again Dec 10, 2026, "don't move them yet".** Ask first. Exception, Dec 11, 2026: the user had the 4
+  ANN V3 `- Nexa Main` rules moved ("just ANN Strategy v3"). ANN Original, ICT, Matnifog and VWMA still read spot.
   Deployed by hand-copying the 6 changed files (this feed + the feed-switch carry-over below) and a
   restart at 02:16:16 UTC; 43/43 rules RUNNING by 02:17:21, no errors. Snapshot
   `/root/quantlab-backups/manual-20261210-021004-before-binance-futures-feed` (the 6 old files, the
@@ -156,7 +158,7 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
   | Sends to | Symbol | Live feed today |
   |---|---|---|
   | Bybit (`/bybit_webhook`, `/bybit_*_webhook`) | `BYBIT.<SYM>.P` | Bybit USDT perp — built |
-  | Binance (`/binance_webhook`, `/binance_*_webhook`) | `<SYM>.P` for new rules; older ones still `<SYM>` | Binance USDT-M futures for the 3 `VWMA Trend H1 V2` rules (Dec 10, 2026). Every older Binance rule still reads Binance **spot** (the user: not moved yet). The bots trade USDT-M futures |
+  | Binance (`/binance_webhook`, `/binance_*_webhook`) | `<SYM>.P` for new rules; older ones still `<SYM>` | Binance USDT-M futures for the 3 `VWMA Trend H1 V2` rules (Dec 10, 2026) and all ANN Strategy V3 rules (Dec 11, 2026). Every other older Binance rule still reads Binance **spot** (the user: not moved yet). The bots trade USDT-M futures |
   | MEXC (`/mexc_webhook`) | `MEXC.<SYM>.P` | **not built**: build a MEXC feed (same shape as `bybit_stream.py`) before deploying a MEXC rule |
   A feed that doesn't exist yet is built first (REST warm-up + websocket, wired through
   `price_feeds.py`, `live_symbols.is_live_eligible`, `socket_manager`), never substituted
@@ -267,6 +269,14 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
   - Backup: `/root/quantlab-backups/live_alerts.json.20261211-before-ann-v3-6-coins`. That makes **56 rules**.
   - Test: one real EXIT_LONG per rule = Nexa Signal Log 12774–12779, "no long position to close".
   - Undo = delete the 6 rules, after closing any open trade with a test-signal EXIT_LONG.
+- **The 4 original `- Nexa Main` V3 rules moved to FUTURES prices, Dec 11, 2026 at 12:19 UTC** (the user: "move everyone on
+  futures instead of spot, just ANN Strategy v3").
+  - Only the symbol was PATCHed (`BTCUSDT` → `BTCUSDT.P`, same for ETH, BNB and RUNE). The names were kept, so their
+    history stays together. A rename splits the journal.
+  - The feed-switch carry-over kept RUNE's open LONG; BTC, ETH and BNB were flat.
+  - Backups: `/root/quantlab-backups/live_alerts.json.20261211-before-ann-v3-futures` and `…/live_state-20261211-before-ann-v3-futures/`.
+  - Now all 14 ANN V3 rules (10 Nexa Main + 4 sub-master) read futures.
+  - Undo = PATCH the symbol back without `.P` (the carry-over works both ways).
 >
 > **ANN Strategy V3 → Pixel Alpha SUB-MASTER (added Dec 11, 2026, RUNNING since 05:24 UTC, REAL MONEY).**
 > The user asked for the four V3 coins on the sub-master ("SUBMASTER only"), and said "still deploy" after
@@ -275,8 +285,8 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 > Alpha Sub-master`, post to **`https://pixel-alpha.com/binance_submaster_webhook`**:
 > - Same `ann_v3` params as the `- Nexa Main` rules (BTC long only, fade 9; ETH + BNB long only, fade 10;
 >   RUNE both sides, fade 18; vol 1×; anchor 1D), 25x, account `live`, alias `ANN Strategy V3`.
-> - **Binance FUTURES prices** (`<SYM>.P`, the rule for new Binance rules). The Nexa Main V3 rules still read
->   spot, so the two can differ by a bar now and then. Created flat (a new rule starts flat).
+> - **Binance FUTURES prices** (`<SYM>.P`, the rule for new Binance rules). The Nexa Main V3 rules read
+>   spot until Dec 11, 12:19 UTC, so the two could differ by a bar; since then all V3 rules read futures. Created flat (a new rule starts flat).
 > - Secret reused server-side (`secret_source` = the VWMA QNT sub-master rule), checked equal; never printed.
 > - Pixel Alpha files them as **"ANN Strategy V3 - QuantLab (Submaster)"**: its engine
 >   (`hooks.submaster_strategy`, sinegual-crypto `af9a2a6`, deployed Dec 11 05:22 UTC) maps the alias. Before
