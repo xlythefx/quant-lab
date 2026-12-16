@@ -1,7 +1,8 @@
 """
 ORB Matnifog V3 = V2 (shorts only, 1R target) + break-even close exit.
 
-  - defaults: rr 1, break-even on at 0.5R, shorts only, everything else = V2's defaults;
+  - defaults: rr 1, break-even close armed after 4 candles, shorts only, everything
+    else = V2's defaults;
   - hand-built days: the 1R target (and 2R when asked); the break-even exit after 0.5R;
     no exit before 0.5R; trigger 0 exits on any close above entry; stop still wins first;
   - on cached BTCUSDT 5m: break-even off, or trigger at the target, = exactly V2, and
@@ -22,6 +23,7 @@ from services.strategies.orb_matnifog_v3 import OrbMatnifogV3
 NY = ZoneInfo("America/New_York")
 ENGINE_COLS = ["cond_long", "cond_short", "bar_exit_long", "bar_exit_short",
                "exit_fill_long", "exit_fill_short"]
+D = {"be_arm_by": "distance"}          # the distance tests (default is 4 candles)
 RANGE = {f"09:{m:02d}": (100, 101, 99, 100) for m in range(30, 60, 5)}
 # Down-break at 10:00, entry at the 10:05 open 98.5 -> stop 101, risk 2.5,
 # 0.5R 97.25, 1R 96, 2R 93.5.
@@ -53,8 +55,12 @@ def _true(s, col):
 def test_defaults():
     p3, p2 = OrbMatnifogV3().p, OrbMatnifogV2().p
     assert p3["rr"] == 1.0 and p3["breakeven_exit"] is True and p3["be_trigger_r"] == 0.5
+    assert p3["be_arm_by"] == "bars" and p3["be_after_bars"] == 4
     assert p3["sides"] == {"long": False, "short": True}
-    new = {"breakeven_exit", "be_trigger_r"}
+    new = {"breakeven_exit", "be_trigger_r", "be_arm_by", "be_after_bars", "be_style",
+           "be_lock_r"}
+    assert p3["be_style"] == "close"
+    assert "time_stop_bars" not in p3                       # removed Dec 13, 2026
     assert {k: v for k, v in p3.items() if k not in new} == \
            {k: v for k, v in p2.items() if k not in new}
     assert OrbMatnifogV2().p["rr"] == 1.0                     # V2 untouched
@@ -86,10 +92,10 @@ def test_breakeven_after_half_r():
             "10:10": (98.4, 98.4, 97.2, 97.5),      # low reaches 0.5R (97.25) -> armed
             "10:15": (97.5, 98.7, 97.4, 98.6)}      # closes above entry 98.5 -> exit
     df = _day("2026-07-15", bars)
-    s = OrbMatnifogV3().vectorized(df)
+    s = OrbMatnifogV3(D).vectorized(df)
     assert _true(s, "bar_exit_short") == [_at(df, "10:15")]
     assert np.isnan(s["exit_fill_short"].iloc[_at(df, "10:15")])   # next bar's open
-    off = OrbMatnifogV3({"breakeven_exit": False}).vectorized(df)
+    off = OrbMatnifogV3({**D, "breakeven_exit": False}).vectorized(df)
     assert _true(off, "bar_exit_short") != [_at(df, "10:15")]
 
 
@@ -98,16 +104,16 @@ def test_no_breakeven_before_trigger():
             "10:10": (98.4, 98.4, 97.5, 97.8),      # only 0.4R in profit: not armed
             "10:15": (97.8, 98.7, 97.7, 98.6)}      # close above entry: no exit
     df = _day("2026-07-15", bars)
-    s = OrbMatnifogV3().vectorized(df)
+    s = OrbMatnifogV3(D).vectorized(df)
     assert _at(df, "10:15") not in _true(s, "bar_exit_short")
-    s0 = OrbMatnifogV3({"be_trigger_r": 0.0}).vectorized(df)   # trigger 0: any close above
+    s0 = OrbMatnifogV3({**D, "be_trigger_r": 0.0}).vectorized(df)   # trigger 0: any close above
     assert _true(s0, "bar_exit_short") == [_at(df, "10:15")]
 
 
 def test_same_bar_arm_and_close_back():
     bars = {**RANGE, **BREAK, "10:10": (98.4, 98.8, 97.2, 98.6)}  # touches 0.5R, closes above
     df = _day("2026-07-15", bars)
-    assert _true(OrbMatnifogV3().vectorized(df), "bar_exit_short") == [_at(df, "10:10")]
+    assert _true(OrbMatnifogV3(D).vectorized(df), "bar_exit_short") == [_at(df, "10:10")]
 
 
 def test_stop_still_wins():
@@ -115,9 +121,34 @@ def test_stop_still_wins():
             "10:10": (98.4, 98.4, 97.2, 97.5),      # armed
             "10:15": (97.5, 101.2, 97.4, 100.5)}    # touches the stop 101 too
     df = _day("2026-07-15", bars)
-    s = OrbMatnifogV3().vectorized(df)
+    s = OrbMatnifogV3(D).vectorized(df)
     assert _true(s, "bar_exit_short") == [_at(df, "10:15")]
     assert s["exit_fill_short"].iloc[_at(df, "10:15")] == 101.0
+
+
+def test_armed_by_candles():
+    bars = {**RANGE, **BREAK,                       # fill 10:05 = candle 1
+            "10:10": (98.4, 98.4, 98.2, 98.3),      # candle 2: armed by 2 candles
+            "10:15": (98.3, 98.7, 98.2, 98.6)}      # closes above entry -> exit
+    df = _day("2026-07-15", bars)
+    p = {"be_arm_by": "bars", "be_after_bars": 2}
+    assert _true(OrbMatnifogV3(p).vectorized(df), "bar_exit_short") == [_at(df, "10:15")]
+    p3 = {"be_arm_by": "bars", "be_after_bars": 4}  # not armed yet at 10:15
+    assert _at(df, "10:15") not in _true(OrbMatnifogV3(p3).vectorized(df), "bar_exit_short")
+
+
+def test_stop_moves_to_entry():
+    bars = {**RANGE, **BREAK,
+            "10:10": (98.4, 98.4, 97.2, 97.5),      # armed at 0.5R -> stop 98.5 from 10:15
+            "10:15": (97.5, 98.6, 97.4, 98.4)}      # high touches 98.5 -> out at 98.5
+    df = _day("2026-07-15", bars)
+    s = OrbMatnifogV3({**D, "be_style": "stop"}).vectorized(df)
+    assert _true(s, "bar_exit_short") == [_at(df, "10:15")]
+    assert s["exit_fill_short"].iloc[_at(df, "10:15")] == 98.5
+    s2 = OrbMatnifogV3({**D, "be_style": "stop", "be_lock_r": 0.2}).vectorized(df)  # stop 98.0
+    assert s2["exit_fill_short"].iloc[_at(df, "10:15")] == 98.0
+    s3 = OrbMatnifogV3({**D, "be_style": "stop", "be_lock_r": -0.2}).vectorized(df)  # stop 99.0
+    assert _at(df, "10:15") not in _true(s3, "bar_exit_short")
 
 
 # ---------------------------------------------------------------- real data
@@ -153,12 +184,14 @@ def _events(s):
 def test_off_is_v2_and_live_matches():
     df = _load()
     v2 = OrbMatnifogV2().vectorized(df)[ENGINE_COLS]
-    for p in ({"breakeven_exit": False}, {"be_trigger_r": 1.0}):   # off, or trigger at target
+    for p in ({"breakeven_exit": False}, {**D, "be_trigger_r": 1.0}):   # off, or trigger at target
         pd.testing.assert_frame_equal(OrbMatnifogV3(p).vectorized(df)[ENGINE_COLS], v2)
     d = OrbMatnifogV3().vectorized(df)
     assert d["cond_short"].sum() >= 10
-    assert _events(d) != _events(v2)                                 # 0.5R really changes exits
+    assert _events(d) != _events(v2)                                 # the default changes exits
     assert _events(d) == _replay(OrbMatnifogV3(), df)
-    for p in ({"be_trigger_r": 0.0}, {"rr": 2.0, "be_trigger_r": 1.0},
+    for p in ({**D, "be_trigger_r": 0.0}, {**D, "rr": 2.0, "be_trigger_r": 1.0},
+              {**D, "be_style": "stop", "be_trigger_r": 0.3, "be_lock_r": 0.1},
+              {"be_arm_by": "bars", "be_after_bars": 6},
               {"sides": {"long": True, "short": True}}):
         assert _events(OrbMatnifogV3(p).vectorized(df)) == _replay(OrbMatnifogV3(p), df)
