@@ -358,6 +358,26 @@ ui.py / launch.py             # GUI / process launchers (also ui.bat, launch.bat
 >   real `test-signal` EXIT_SHORT on the AVAX rule: Signal Log 12163 on 182, reached Account 7 only,
 >   nothing open to close.
 > - Undo = delete the 2 rules (and clear Account 7's routing list on 182).
+> - **RETIRED Dec 16, 2026 10:31 UTC: both V2 rules PAUSED (kept, not deleted), replaced by V3 below.**
+>   Their 6 closed trades on 182 keep the name `ORB Matnifog(Short) - Quantlab`, so V2's history stays
+>   its own strategy.
+>
+> **ORB Matnifog V3 → Nexa staging MAIN feed, for "Account 7" (RUNNING since Dec 16, 2026 10:31 UTC).**
+> `orb_matnifog_v3` (commit `c3ed06e`) = V2 plus a break-even close: from the 4th candle in the trade,
+> a 5m close back above the entry exits at the next open. Two rules, `ORB Matnifog V3 {AVAX,GRT}USDT 5m -
+> Nexa Main`: params `{}` (the defaults), 20x, account `live`, alias **`ORB Matnifog(Short) V3 - QuantLab`**
+> (a new name, so V3 starts its own record), POST `https://api.nexastaging.com/binance_webhook`, secret via
+> `secret_source` from the V2 AVAX rule. Binance SPOT prices, like V2, so the two compare fairly.
+> That makes **58 rules** (56 running, 2 paused).
+> - Shipped with a whole-tree `code` deploy (c3ed06e + uncommitted, snapshot
+>   `/root/quantlab-backups/20261216-102800/`). Rules backup
+>   `/root/quantlab-backups/live_alerts.json.20261216-before-matnifog-v3`.
+> - On 182 Account 7 was renamed `Account 7 Demo - ORB Matnifog(Short) V3 (QuantLab)` and its routing list
+>   is now just the V3 alias (backup `/root/backup-20261216-account7-matnifog-v3-before.sql`).
+> - Checked with a real `test-signal` EXIT_SHORT on the AVAX rule: Signal Log 13746, Account 7 only,
+>   nothing open to close.
+> - The TradingView twin (Account 8, `ORB Matnifog(Short) - TradingView`) is unchanged: it still runs the V2 Pine.
+> - Undo = pause the 2 V3 rules, set the V2 ones RUNNING, and put Account 7's list back to the V2 alias.
 >
 > **VWMA Momentum (Trend) H1 V2 → Nexa staging MAIN feed, for "Account 10" (added Dec 10, 2026,
 > RUNNING since 02:18 UTC).** Three rules, `VWMA Trend H1 V2 {BNB,ZEC,S}USDT.P 1h - Nexa Main`:
