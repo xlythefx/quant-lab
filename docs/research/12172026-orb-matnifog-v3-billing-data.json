@@ -1,0 +1,137 @@
+{
+ "RONINUSDT": {
+  "rr": 3.0,
+  "be": 6,
+  "std": 85.27,
+  "own": 225.14,
+  "dd": -12.91,
+  "status": "Live",
+  "standard_kept": false
+ },
+ "LDOUSDT": {
+  "rr": 1.25,
+  "be": 3,
+  "std": 185.01,
+  "own": 205.11,
+  "dd": -18.36,
+  "status": "Live",
+  "standard_kept": false
+ },
+ "RENDERUSDT": {
+  "rr": 3.0,
+  "be": 2,
+  "std": 62.9,
+  "own": 116.99,
+  "dd": -9.21,
+  "status": "Live",
+  "standard_kept": false
+ },
+ "ADXUSDT": {
+  "rr": 3.0,
+  "be": 3,
+  "std": 94.02,
+  "own": 310.07,
+  "dd": -17.47,
+  "status": "No futures market",
+  "standard_kept": false
+ },
+ "WBETHUSDT": {
+  "rr": 3.0,
+  "be": 4,
+  "std": 49.33,
+  "own": 96.77,
+  "dd": -10.85,
+  "status": "No futures market",
+  "standard_kept": false
+ },
+ "ZROUSDT": {
+  "rr": 1.0,
+  "be": 4,
+  "std": 55.24,
+  "own": 55.24,
+  "dd": -9.48,
+  "status": "Live",
+  "standard_kept": true
+ },
+ "CVXUSDT": {
+  "rr": 1.5,
+  "be": 3,
+  "std": 133.33,
+  "own": 191.25,
+  "dd": -13.4,
+  "status": "Live*",
+  "standard_kept": false
+ },
+ "ILVUSDT": {
+  "rr": 2.5,
+  "be": 1,
+  "std": 128.78,
+  "own": 145.99,
+  "dd": -10.4,
+  "status": "Live",
+  "standard_kept": false
+ },
+ "RPLUSDT": {
+  "rr": 1.0,
+  "be": 4,
+  "std": 86.68,
+  "own": 86.68,
+  "dd": -13.31,
+  "status": "Live",
+  "standard_kept": true
+ },
+ "GNOUSDT": {
+  "rr": 3.0,
+  "be": 1,
+  "std": 83.75,
+  "own": 173.2,
+  "dd": -9.99,
+  "status": "No futures market",
+  "standard_kept": false
+ },
+ "EGLDUSDT": {
+  "rr": 0.75,
+  "be": 3,
+  "std": 134.14,
+  "own": 149.18,
+  "dd": -11.19,
+  "status": "Live",
+  "standard_kept": false
+ },
+ "GRTUSDT": {
+  "rr": 1.0,
+  "be": 4,
+  "std": 137.74,
+  "own": 137.74,
+  "dd": -20.92,
+  "status": "Live",
+  "standard_kept": true
+ },
+ "POLYXUSDT": {
+  "rr": 2.0,
+  "be": 6,
+  "std": 68.44,
+  "own": 165.26,
+  "dd": -16.14,
+  "status": "Live",
+  "standard_kept": false
+ },
+ "CAKEUSDT": {
+  "rr": 1.5,
+  "be": 8,
+  "std": 96.13,
+  "own": 176.75,
+  "dd": -18.49,
+  "status": "Live",
+  "standard_kept": false
+ },
+ "RVNUSDT": {
+  "rr": 1.0,
+  "be": 4,
+  "std": 151.9,
+  "own": 151.9,
+  "dd": -16.26,
+  "status": "Live",
+  "standard_kept": true
+ }
+}
